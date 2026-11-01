@@ -105,8 +105,8 @@ pub(crate) fn html_auto_index<'a>(
                                     }
                                 }
                                 td {
-                                    @match entry.mtime {
-                                        Some(local_dt) => (local_dt.format(DATETIME_FORMAT_LOCAL)),
+                                    @match entry.mtime.and_then(|dt| dt.format(DATETIME_FORMAT_LOCAL).ok()) {
+                                        Some(local_dt) => (local_dt),
                                         None => "-",
                                     }
                                 }
