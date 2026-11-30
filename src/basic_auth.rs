@@ -30,12 +30,7 @@ static DUMMY_HASH: OnceLock<String> = OnceLock::new();
 
 /// Initializes `Basic` HTTP Authorization handling
 pub(crate) fn init(credentials: &str, handler_opts: &mut RequestHandlerOpts) -> Result<()> {
-    let credentials = credentials.trim();
-    let mut users = HashMap::new();
-    if !credentials.is_empty() {
-        let (user, hash) = parse_entry(credentials)?;
-        users.insert(user, hash);
-    }
+    let users = parse_credentials(credentials)?;
 
     if let Some(cost) = users.values().filter_map(|hash| hash_cost(hash)).max() {
         let dummy = bcrypt::hash("dummy", cost).with_context(|| "failed to create dummy hash")?;
@@ -50,12 +45,22 @@ pub(crate) fn init(credentials: &str, handler_opts: &mut RequestHandlerOpts) -> 
     Ok(())
 }
 
-/// Splits a `user-id:password` entry.
-fn parse_entry(entry: &str) -> Result<(String, String)> {
-    match entry.split_once(':') {
-        Some((user, hash)) => Ok((user.to_owned(), hash.to_owned())),
-        None => bail!("invalid basic authentication `user-id:password` pair"),
+/// Parses comma-separated `user-id:password` pairs. A malformed pair or a
+/// repeated username is an error.
+fn parse_credentials(credentials: &str) -> Result<HashMap<String, String>> {
+    let mut users = HashMap::new();
+    for entry in credentials.split(',').map(str::trim) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((user, hash)) = entry.split_once(':') else {
+            bail!("invalid basic authentication `user-id:password` pair");
+        };
+        if users.insert(user.to_owned(), hash.to_owned()).is_some() {
+            bail!("duplicate basic authentication user-id `{user}`");
+        }
     }
+    Ok(users)
 }
 
 /// Cost factor of a bcrypt hash (`$2y$05$...`).
@@ -202,6 +207,39 @@ mod tests {
 
         init("", &mut opts).unwrap();
         assert!(opts.basic_auth.is_empty());
+    }
+
+    #[test]
+    fn test_init_multiple_pairs() {
+        let mut opts = RequestHandlerOpts::default();
+        init(&format!("jq:{HASH}, other:{HASH}"), &mut opts).unwrap();
+        assert_eq!(opts.basic_auth.len(), 2);
+        assert!(opts.basic_auth.contains_key("jq"));
+        assert!(opts.basic_auth.contains_key("other"));
+
+        assert!(pre_process(&opts, &make_request("GET", "Basic anE6anE=")).is_none());
+        assert!(is_401(pre_process(
+            &opts,
+            &make_request("GET", "Basic anE6cGFzc3dvcmQ=")
+        )));
+        // `unknown:jq`
+        assert!(is_401(pre_process(
+            &opts,
+            &make_request("GET", "Basic dW5rbm93bjpqcQ==")
+        )));
+    }
+
+    #[test]
+    fn test_init_duplicate_user_fails() {
+        let mut opts = RequestHandlerOpts::default();
+        let err = init(&format!("jq:{HASH},jq:{HASH}"), &mut opts).unwrap_err();
+        assert!(err.to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn test_init_malformed_entry_fails() {
+        let mut opts = RequestHandlerOpts::default();
+        assert!(init(&format!("jq:{HASH},xyz"), &mut opts).is_err());
     }
 
     #[test]

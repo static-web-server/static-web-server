@@ -555,7 +555,7 @@ pub struct General {
     pub etag: bool,
 
     #[cfg(feature = "basic-auth")]
-    /// It provides The "Basic" HTTP Authentication scheme using credentials as "user-id:password" pairs. Password must be encoded using the "BCrypt" password-hashing function.
+    /// It provides The "Basic" HTTP Authentication scheme using credentials as comma-separated "user-id:password" pairs. A repeated user-id is rejected. Passwords must be encoded using the "BCrypt" password-hashing function.
     #[arg(long, default_value = "", env = "SERVER_BASIC_AUTH")]
     pub basic_auth: String,
 
