@@ -6,6 +6,9 @@
 //! Basic HTTP Authorization Schema module.
 //!
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use bcrypt::verify as bcrypt_verify;
 use headers::{Authorization, HeaderMap, HeaderMapExt, authorization::Basic};
 use hyper::{
@@ -13,18 +16,51 @@ use hyper::{
     header::{ACCESS_CONTROL_REQUEST_METHOD, ORIGIN, WWW_AUTHENTICATE},
 };
 
-use crate::Error;
 use crate::error_page;
 use crate::exts::http::MethodExt;
 use crate::handler_opts::RequestHandlerOpts;
+use crate::{Context, Error, Result, bail};
+
+/// Cost factor of the dummy hash when `init` did not create one.
+const FALLBACK_DUMMY_COST: u32 = 5;
+
+/// Hash verified for an unknown username, so a miss costs one bcrypt
+/// verify like a hit does.
+static DUMMY_HASH: OnceLock<String> = OnceLock::new();
 
 /// Initializes `Basic` HTTP Authorization handling
-pub(crate) fn init(credentials: &str, handler_opts: &mut RequestHandlerOpts) {
-    credentials.trim().clone_into(&mut handler_opts.basic_auth);
+pub(crate) fn init(credentials: &str, handler_opts: &mut RequestHandlerOpts) -> Result<()> {
+    let credentials = credentials.trim();
+    let mut users = HashMap::new();
+    if !credentials.is_empty() {
+        let (user, hash) = parse_entry(credentials)?;
+        users.insert(user, hash);
+    }
+
+    if let Some(cost) = users.values().filter_map(|hash| hash_cost(hash)).max() {
+        let dummy = bcrypt::hash("dummy", cost).with_context(|| "failed to create dummy hash")?;
+        let _ = DUMMY_HASH.set(dummy);
+    }
+
+    handler_opts.basic_auth = users;
     tracing::info!(
         "basic authentication: enabled={}",
         !handler_opts.basic_auth.is_empty()
     );
+    Ok(())
+}
+
+/// Splits a `user-id:password` entry.
+fn parse_entry(entry: &str) -> Result<(String, String)> {
+    match entry.split_once(':') {
+        Some((user, hash)) => Ok((user.to_owned(), hash.to_owned())),
+        None => bail!("invalid basic authentication `user-id:password` pair"),
+    }
+}
+
+/// Cost factor of a bcrypt hash (`$2y$05$...`).
+fn hash_cost(hash: &str) -> Option<u32> {
+    hash.split('$').nth(2)?.parse().ok()
 }
 
 /// Handles `Basic` HTTP Authorization Schema
@@ -40,37 +76,24 @@ pub(crate) fn pre_process<T>(
         return None;
     }
 
-    let method = req.method();
-    let uri = req.uri();
-    if let Some((user_id, password)) = opts.basic_auth.split_once(':') {
-        let err = check_request(req.headers(), user_id, password).err()?;
-        tracing::warn!("basic authentication failed {:?}", err);
-        let mut result = error_page::error_response(
-            uri,
-            method,
-            &StatusCode::UNAUTHORIZED,
-            &opts.page404,
-            &opts.page50x,
+    let err = check_request(req.headers(), &opts.basic_auth).err()?;
+    tracing::warn!("basic authentication failed {:?}", err);
+    let mut result = error_page::error_response(
+        req.uri(),
+        req.method(),
+        &StatusCode::UNAUTHORIZED,
+        &opts.page404,
+        &opts.page50x,
+    );
+    if let Ok(ref mut resp) = result {
+        resp.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            hyper::header::HeaderValue::from_static(
+                "Basic realm=\"Static Web Server\", charset=\"UTF-8\"",
+            ),
         );
-        if let Ok(ref mut resp) = result {
-            resp.headers_mut().insert(
-                WWW_AUTHENTICATE,
-                hyper::header::HeaderValue::from_static(
-                    "Basic realm=\"Static Web Server\", charset=\"UTF-8\"",
-                ),
-            );
-        }
-        Some(result)
-    } else {
-        tracing::error!("invalid basic authentication `user_id:password` pairs");
-        Some(error_page::error_response(
-            uri,
-            method,
-            &StatusCode::INTERNAL_SERVER_ERROR,
-            &opts.page404,
-            &opts.page50x,
-        ))
     }
+    Some(result)
 }
 
 /// Browsers send CORS preflight requests without credentials, so they can't
@@ -85,27 +108,50 @@ fn is_cors_preflight<T>(opts: &RequestHandlerOpts, req: &Request<T>) -> bool {
 
 /// Check for a `Basic` HTTP Authorization Schema of an incoming request
 /// and uses `bcrypt` for password hashing verification.
-pub fn check_request(headers: &HeaderMap, userid: &str, password: &str) -> Result<(), StatusCode> {
+pub fn check_request(
+    headers: &HeaderMap,
+    users: &HashMap<String, String>,
+) -> Result<(), StatusCode> {
     let credentials = headers
         .typed_get::<Authorization<Basic>>()
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let user_match = credentials.0.username() == userid;
-    let password_match = bcrypt_verify(credentials.0.password(), password)
+    let stored = users.get(credentials.0.username());
+    let hash = match stored {
+        Some(hash) => hash.as_str(),
+        None => DUMMY_HASH
+            .get_or_init(|| bcrypt::hash("dummy", FALLBACK_DUMMY_COST).unwrap_or_default()),
+    };
+    let password_match = bcrypt_verify(credentials.0.password(), hash)
         .inspect_err(|err| tracing::error!("bcrypt password verification error: {:?}", err))
         .unwrap_or(false);
-    let valid = user_match && password_match;
-    valid.then_some(()).ok_or(StatusCode::UNAUTHORIZED)
+    (stored.is_some() && password_match)
+        .then_some(())
+        .ok_or(StatusCode::UNAUTHORIZED)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{check_request, pre_process};
+    use super::{check_request, init, pre_process};
     use crate::body;
     use crate::body::Body;
     use crate::{Error, handler_opts::RequestHandlerOpts};
     use headers::HeaderMap;
     use hyper::{Request, Response, StatusCode, header::WWW_AUTHENTICATE};
+    use std::collections::HashMap;
+
+    const HASH: &str = "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q";
+
+    fn users(user: &str, hash: &str) -> HashMap<String, String> {
+        HashMap::from([(user.to_owned(), hash.to_owned())])
+    }
+
+    fn opts_with(user: &str, hash: &str) -> RequestHandlerOpts {
+        RequestHandlerOpts {
+            basic_auth: users(user, hash),
+            ..Default::default()
+        }
+    }
 
     fn make_request(method: &str, auth_header: &str) -> Request<Body> {
         let mut builder = Request::builder();
@@ -124,22 +170,17 @@ mod tests {
         }
     }
 
-    fn is_500(result: Option<Result<Response<crate::body::Body>, Error>>) -> bool {
-        if let Some(Ok(response)) = result {
-            response.status() == StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            false
-        }
+    fn auth_headers(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", value.parse().unwrap());
+        headers
     }
 
     #[test]
     fn test_auth_disabled() {
         assert!(
             pre_process(
-                &RequestHandlerOpts {
-                    basic_auth: "".into(),
-                    ..Default::default()
-                },
+                &RequestHandlerOpts::default(),
                 &make_request("GET", "Basic anE6anE=")
             )
             .is_none()
@@ -148,23 +189,25 @@ mod tests {
 
     #[test]
     fn test_invalid_auth_configuration() {
-        assert!(is_500(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "xyz".into(),
-                ..Default::default()
-            },
-            &make_request("GET", "Basic anE6anE=")
-        )));
+        let mut opts = RequestHandlerOpts::default();
+        assert!(init("xyz", &mut opts).is_err());
+        assert!(opts.basic_auth.is_empty());
+    }
+
+    #[test]
+    fn test_init_single_pair() {
+        let mut opts = RequestHandlerOpts::default();
+        init(&format!(" jq:{HASH} "), &mut opts).unwrap();
+        assert_eq!(opts.basic_auth, users("jq", HASH));
+
+        init("", &mut opts).unwrap();
+        assert!(opts.basic_auth.is_empty());
     }
 
     #[test]
     fn test_options_request_requires_auth() {
         assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-                    .into(),
-                ..Default::default()
-            },
+            &opts_with("jq", HASH),
             &make_request("OPTIONS", "")
         )));
     }
@@ -177,10 +220,7 @@ mod tests {
         req.headers_mut()
             .insert("Access-Control-Request-Method", "GET".parse().unwrap());
 
-        let mut opts = RequestHandlerOpts {
-            basic_auth: "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".into(),
-            ..Default::default()
-        };
+        let mut opts = opts_with("jq", HASH);
         assert!(is_401(pre_process(&opts, &req)));
 
         opts.cors = crate::cors::new("*", "", "");
@@ -192,24 +232,12 @@ mod tests {
 
     #[test]
     fn test_valid_auth() {
-        let mut headers = HeaderMap::new();
-        headers.insert("Authorization", "Basic anE6anE=".parse().unwrap());
-        assert!(
-            check_request(
-                &headers,
-                "jq",
-                "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-            )
-            .is_ok()
-        );
+        let headers = auth_headers("Basic anE6anE=");
+        assert!(check_request(&headers, &users("jq", HASH)).is_ok());
 
         assert!(
             pre_process(
-                &RequestHandlerOpts {
-                    basic_auth: "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-                        .into(),
-                    ..Default::default()
-                },
+                &opts_with("jq", HASH),
                 &make_request("GET", "Basic anE6anE=")
             )
             .is_none()
@@ -218,122 +246,55 @@ mod tests {
 
     #[test]
     fn test_invalid_auth_header() {
-        let headers = HeaderMap::new();
-        assert!(check_request(&headers, "jq", "").is_err());
+        assert!(check_request(&HeaderMap::new(), &users("jq", "")).is_err());
 
         assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "jq:".into(),
-                ..Default::default()
-            },
+            &opts_with("jq", ""),
             &make_request("GET", "")
         )));
     }
 
     #[test]
-    fn test_invalid_auth_pairs() {
-        let mut headers = HeaderMap::new();
-        headers.insert("Authorization", "Basic anE6anE=".parse().unwrap());
-        assert!(check_request(&headers, "xyz", "").is_err());
+    fn test_unknown_user_is_rejected() {
+        let headers = auth_headers("Basic anE6anE=");
+        assert!(check_request(&headers, &users("xyz", HASH)).is_err());
+        assert!(check_request(&headers, &users("", HASH)).is_err());
+        assert!(check_request(&headers, &HashMap::new()).is_err());
 
         assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "xyz:".into(),
-                ..Default::default()
-            },
+            &opts_with("abc", HASH),
             &make_request("GET", "Basic anE6anE=")
         )));
     }
 
     #[test]
-    fn test_invalid_auth() {
-        let mut headers = HeaderMap::new();
-        headers.insert("Authorization", "Basic anE6anE=".parse().unwrap());
-        assert!(
-            check_request(
-                &headers,
-                "abc",
-                "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-            )
-            .is_err()
-        );
-        assert!(check_request(&headers, "jq", "password").is_err());
-        assert!(check_request(&headers, "", "password").is_err());
-        assert!(check_request(&headers, "jq", "").is_err());
+    fn test_wrong_password_is_rejected() {
+        let headers = auth_headers("Basic anE6cGFzc3dvcmQ=");
+        assert!(check_request(&headers, &users("jq", HASH)).is_err());
 
-        assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "abc:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-                    .into(),
-                ..Default::default()
-            },
-            &make_request("GET", "Basic anE6anE=")
-        )));
-        assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "jq:password".into(),
-                ..Default::default()
-            },
-            &make_request("GET", "Basic anE6anE=")
-        )));
-        assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: ":password".into(),
-                ..Default::default()
-            },
-            &make_request("GET", "Basic anE6anE=")
-        )));
-        assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "jq:".into(),
-                ..Default::default()
-            },
-            &make_request("GET", "Basic anE6anE=")
-        )));
+        let headers = auth_headers("Basic anE6anE=");
+        assert!(check_request(&headers, &users("jq", "password")).is_err());
+        assert!(check_request(&headers, &users("jq", "")).is_err());
     }
 
     #[test]
     fn test_invalid_auth_encoding() {
-        let mut headers = HeaderMap::new();
-        headers.insert("Authorization", "Basic xyz".parse().unwrap());
-        assert!(
-            check_request(
-                &headers,
-                "jq",
-                "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-            )
-            .is_err()
-        );
+        let headers = auth_headers("Basic xyz");
+        assert!(check_request(&headers, &users("jq", HASH)).is_err());
 
         assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-                    .into(),
-                ..Default::default()
-            },
+            &opts_with("jq", HASH),
             &make_request("GET", "Basic xyz")
         )));
     }
 
     #[test]
     fn test_invalid_auth_encoding2() {
-        let mut headers = HeaderMap::new();
-        headers.insert("Authorization", "abcd".parse().unwrap());
-        assert!(
-            check_request(
-                &headers,
-                "jq",
-                "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-            )
-            .is_err()
-        );
+        let headers = auth_headers("abcd");
+        assert!(check_request(&headers, &users("jq", HASH)).is_err());
 
         assert!(is_401(pre_process(
-            &RequestHandlerOpts {
-                basic_auth: "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q"
-                    .into(),
-                ..Default::default()
-            },
+            &opts_with("jq", HASH),
             &make_request("GET", "abcd")
         )));
     }

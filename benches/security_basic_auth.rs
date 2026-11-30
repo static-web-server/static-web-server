@@ -8,6 +8,8 @@
 // verify against either the real hash or a fixed sentinel hash, so the
 // two timings should be within the same order of magnitude.
 
+use std::collections::HashMap;
+
 use criterion::{Criterion, criterion_group, criterion_main};
 use headers::{Authorization, HeaderMapExt};
 use http::HeaderMap;
@@ -24,27 +26,21 @@ fn make_headers(user: &str, pass: &str) -> HeaderMap {
 }
 
 fn basic_auth_timing(c: &mut Criterion) {
-    let credentials = format!("alice:{BCRYPT_HASH}");
-    let userid = "alice";
-    // We pass the bcrypt hash as the "password" arg per `check_request`
-    // signature \u2014 see `basic_auth.rs`.
-    let stored_hash = BCRYPT_HASH;
+    let users = HashMap::from([("alice".to_owned(), BCRYPT_HASH.to_owned())]);
 
     let wrong_user_headers = make_headers("eve", "hunter2");
     let right_user_wrong_pw_headers = make_headers("alice", "not-hunter2");
 
     c.bench_function("basic_auth/wrong_user", |b| {
         b.iter(|| {
-            let _ = check_request(&wrong_user_headers, userid, stored_hash);
+            let _ = check_request(&wrong_user_headers, &users);
         })
     });
     c.bench_function("basic_auth/right_user_wrong_password", |b| {
         b.iter(|| {
-            let _ = check_request(&right_user_wrong_pw_headers, userid, stored_hash);
+            let _ = check_request(&right_user_wrong_pw_headers, &users);
         })
     });
-
-    drop(credentials);
 }
 
 criterion_group!(security_basic_auth, basic_auth_timing);

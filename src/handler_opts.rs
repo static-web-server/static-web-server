@@ -99,7 +99,7 @@ pub struct RequestHandlerOpts {
     /// Basic auth feature.
     #[cfg(feature = "basic-auth")]
     #[cfg_attr(docsrs, doc(cfg(feature = "basic-auth")))]
-    pub basic_auth: String,
+    pub basic_auth: std::collections::HashMap<String, String>,
     /// Index files feature.
     pub index_files: Vec<String>,
     /// Compiled access log format.
@@ -179,7 +179,7 @@ impl Default for RequestHandlerOpts {
             #[cfg(feature = "fallback-page")]
             page_fallback: Vec::new(),
             #[cfg(feature = "basic-auth")]
-            basic_auth: String::new(),
+            basic_auth: Default::default(),
             index_files: vec!["index.html".into()],
             access_log_format: None,
             log_remote_address: false,

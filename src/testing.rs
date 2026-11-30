@@ -99,8 +99,9 @@ pub mod fixtures {
             // TODO: add support or `page_fallback` when required
             #[cfg(feature = "fallback-page")]
             page_fallback: vec![],
+            // Tests set `basic_auth` users directly when required
             #[cfg(feature = "basic-auth")]
-            basic_auth: general.basic_auth,
+            basic_auth: Default::default(),
             access_log_format: (!general.access_log_format.is_empty()).then(|| {
                 crate::logger::AccessLogFormat::parse(&general.access_log_format).unwrap()
             }),

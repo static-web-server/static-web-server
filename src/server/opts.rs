@@ -204,7 +204,7 @@ pub(super) fn init(general: &General, advanced: Option<Advanced>) -> Result<Hand
 
     // Basic HTTP Authentication
     #[cfg(feature = "basic-auth")]
-    basic_auth::init(&general.basic_auth, &mut handler_opts);
+    basic_auth::init(&general.basic_auth, &mut handler_opts)?;
 
     // Maintenance mode
     maintenance_mode::init(
