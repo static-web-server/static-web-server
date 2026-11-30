@@ -7,6 +7,7 @@
 //!
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use bcrypt::verify as bcrypt_verify;
@@ -19,7 +20,7 @@ use hyper::{
 use crate::error_page;
 use crate::exts::http::MethodExt;
 use crate::handler_opts::RequestHandlerOpts;
-use crate::{Context, Error, Result, bail};
+use crate::{Context, Error, Result, bail, helpers};
 
 /// Cost factor of the dummy hash when `init` did not create one.
 const FALLBACK_DUMMY_COST: u32 = 5;
@@ -29,8 +30,32 @@ const FALLBACK_DUMMY_COST: u32 = 5;
 static DUMMY_HASH: OnceLock<String> = OnceLock::new();
 
 /// Initializes `Basic` HTTP Authorization handling
-pub(crate) fn init(credentials: &str, handler_opts: &mut RequestHandlerOpts) -> Result<()> {
-    let users = parse_credentials(credentials)?;
+pub(crate) fn init(
+    credentials: &str,
+    file: Option<&Path>,
+    handler_opts: &mut RequestHandlerOpts,
+) -> Result<()> {
+    let mut users = match file {
+        Some(path) => {
+            let content = helpers::read_file(path).with_context(|| {
+                format!(
+                    "failed to read basic authentication file `{}`",
+                    path.display()
+                )
+            })?;
+            parse_file(&content).with_context(|| {
+                format!("invalid basic authentication file `{}`", path.display())
+            })?
+        }
+        None => HashMap::new(),
+    };
+    for (user, hash) in parse_credentials(credentials)? {
+        if users.insert(user.clone(), hash).is_some() {
+            tracing::warn!(
+                "basic authentication: user-id `{user}` from the command line overrides the file entry"
+            );
+        }
+    }
 
     if let Some(cost) = users.values().filter_map(|hash| hash_cost(hash)).max() {
         let dummy = bcrypt::hash("dummy", cost).with_context(|| "failed to create dummy hash")?;
@@ -58,6 +83,25 @@ fn parse_credentials(credentials: &str) -> Result<HashMap<String, String>> {
         };
         if users.insert(user.to_owned(), hash.to_owned()).is_some() {
             bail!("duplicate basic authentication user-id `{user}`");
+        }
+    }
+    Ok(users)
+}
+
+/// Parses `user-id:password` lines. Blank lines and `#` comments are skipped.
+/// A malformed line or a repeated username is an error.
+fn parse_file(content: &str) -> Result<HashMap<String, String>> {
+    let mut users = HashMap::new();
+    for (index, line) in content.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((user, hash)) = line.split_once(':') else {
+            bail!("line {}: invalid `user-id:password` pair", index + 1);
+        };
+        if users.insert(user.to_owned(), hash.to_owned()).is_some() {
+            bail!("line {}: duplicate user-id `{user}`", index + 1);
         }
     }
     Ok(users)
@@ -144,6 +188,7 @@ mod tests {
     use headers::HeaderMap;
     use hyper::{Request, Response, StatusCode, header::WWW_AUTHENTICATE};
     use std::collections::HashMap;
+    use std::path::Path;
 
     const HASH: &str = "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q";
 
@@ -195,24 +240,24 @@ mod tests {
     #[test]
     fn test_invalid_auth_configuration() {
         let mut opts = RequestHandlerOpts::default();
-        assert!(init("xyz", &mut opts).is_err());
+        assert!(init("xyz", None, &mut opts).is_err());
         assert!(opts.basic_auth.is_empty());
     }
 
     #[test]
     fn test_init_single_pair() {
         let mut opts = RequestHandlerOpts::default();
-        init(&format!(" jq:{HASH} "), &mut opts).unwrap();
+        init(&format!(" jq:{HASH} "), None, &mut opts).unwrap();
         assert_eq!(opts.basic_auth, users("jq", HASH));
 
-        init("", &mut opts).unwrap();
+        init("", None, &mut opts).unwrap();
         assert!(opts.basic_auth.is_empty());
     }
 
     #[test]
     fn test_init_multiple_pairs() {
         let mut opts = RequestHandlerOpts::default();
-        init(&format!("jq:{HASH}, other:{HASH}"), &mut opts).unwrap();
+        init(&format!("jq:{HASH}, other:{HASH}"), None, &mut opts).unwrap();
         assert_eq!(opts.basic_auth.len(), 2);
         assert!(opts.basic_auth.contains_key("jq"));
         assert!(opts.basic_auth.contains_key("other"));
@@ -232,14 +277,81 @@ mod tests {
     #[test]
     fn test_init_duplicate_user_fails() {
         let mut opts = RequestHandlerOpts::default();
-        let err = init(&format!("jq:{HASH},jq:{HASH}"), &mut opts).unwrap_err();
+        let err = init(&format!("jq:{HASH},jq:{HASH}"), None, &mut opts).unwrap_err();
         assert!(err.to_string().contains("duplicate"));
     }
 
     #[test]
     fn test_init_malformed_entry_fails() {
         let mut opts = RequestHandlerOpts::default();
-        assert!(init(&format!("jq:{HASH},xyz"), &mut opts).is_err());
+        assert!(init(&format!("jq:{HASH},xyz"), None, &mut opts).is_err());
+    }
+
+    fn temp_file(name: &str, content: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("sws_basic_auth_{name}"));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn init_file(
+        name: &str,
+        content: &str,
+        credentials: &str,
+    ) -> crate::Result<RequestHandlerOpts> {
+        let path = temp_file(name, content);
+        let mut opts = RequestHandlerOpts::default();
+        let result = init(credentials, Some(&path), &mut opts);
+        std::fs::remove_file(&path).ok();
+        result.map(|()| opts)
+    }
+
+    #[test]
+    fn test_file_only() {
+        let opts = init_file("only", &format!("jq:{HASH}\nother:{HASH}\n"), "").unwrap();
+        assert_eq!(opts.basic_auth.len(), 2);
+        assert!(pre_process(&opts, &make_request("GET", "Basic anE6anE=")).is_none());
+    }
+
+    #[test]
+    fn test_file_plus_command_line() {
+        let opts = init_file("plus", &format!("jq:{HASH}"), &format!("other:{HASH}")).unwrap();
+        assert_eq!(opts.basic_auth.len(), 2);
+    }
+
+    #[test]
+    fn test_command_line_wins_over_file() {
+        let opts = init_file("wins", &format!("jq:{HASH}"), "jq:cli").unwrap();
+        assert_eq!(opts.basic_auth, users("jq", "cli"));
+    }
+
+    #[test]
+    fn test_file_comments_blank_lines_and_crlf() {
+        let content = format!("# users\r\n\r\njq:{HASH}\r\n  # indented\r\nother:{HASH}\r\n");
+        let opts = init_file("crlf", &content, "").unwrap();
+        assert_eq!(
+            opts.basic_auth,
+            HashMap::from([
+                ("jq".to_owned(), HASH.to_owned()),
+                ("other".to_owned(), HASH.to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_file_missing_fails() {
+        let mut opts = RequestHandlerOpts::default();
+        let path = Path::new("/nonexistent/sws_basic_auth_missing");
+        assert!(init("", Some(path), &mut opts).is_err());
+    }
+
+    #[test]
+    fn test_file_malformed_line_fails() {
+        assert!(init_file("malformed", &format!("jq:{HASH}\nxyz\n"), "").is_err());
+    }
+
+    #[test]
+    fn test_file_duplicate_user_fails() {
+        assert!(init_file("dup", &format!("jq:{HASH}\njq:{HASH}\n"), "").is_err());
     }
 
     #[test]

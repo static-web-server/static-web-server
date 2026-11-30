@@ -47,6 +47,7 @@ directory-listing-format = "html"
 
 #### Basic Authentication
 basic-auth = ""
+# basic-auth-file = "/etc/sws/htpasswd"
 
 #### File descriptor binding
 # fd = ""

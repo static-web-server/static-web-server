@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-user basic authentication.** `--basic-auth` accepts comma-separated `user-id:password` pairs, and the new `--basic-auth-file` (`SERVER_BASIC_AUTH_FILE`, TOML `basic-auth-file`) reads htpasswd-style `user-id:password` lines from a file at startup. Users from `--basic-auth` override file users of the same user-id. A malformed entry or a repeated user-id fails startup, and an unknown user costs one bcrypt verification like a known one.
+
 ## [v3.0.0-beta.5] - 2026-11-28
 
 This beta adds W3C trace context to JSON log lines and shares one rule matcher between redirects, rewrites and custom headers, alongside trailing slash redirect and directory lookup fixes.

@@ -408,6 +408,11 @@ pub struct General {
     #[cfg_attr(docsrs, doc(cfg(feature = "basic-auth")))]
     pub basic_auth: Option<String>,
 
+    /// Basic Authentication users file.
+    #[cfg(feature = "basic-auth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "basic-auth")))]
+    pub basic_auth_file: Option<PathBuf>,
+
     /// File descriptor binding feature.
     pub fd: Option<usize>,
 
