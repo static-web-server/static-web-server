@@ -8,10 +8,11 @@
 
 use hyper::StatusCode;
 use std::{
-    net::IpAddr,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
+
+use crate::settings::trusted_proxy::TrustedProxy;
 
 use crate::{cors, logger::AccessLogFormat, settings::Advanced};
 
@@ -111,8 +112,8 @@ pub struct RequestHandlerOpts {
     /// Log the client address from the X-Forwarded-For header,
     /// the rightmost address not in `trusted_proxies`. Entries must be bare IP addresses.
     pub log_forwarded_for: bool,
-    /// Proxy IPs (exact, no ranges) to log the X-Real-IP and X-Forwarded-For headers from, none if empty.
-    pub trusted_proxies: Vec<IpAddr>,
+    /// Proxy IP addresses and CIDR networks to log the X-Real-IP and X-Forwarded-For headers from, none if empty.
+    pub trusted_proxies: Vec<TrustedProxy>,
     /// Log the trace context of the `traceparent` header.
     pub log_trace_context: bool,
     /// Redirect trailing slash feature.
