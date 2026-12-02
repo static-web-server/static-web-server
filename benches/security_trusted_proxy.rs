@@ -31,19 +31,6 @@ fn trusted_proxy_benchmark(c: &mut Criterion) {
     .map(|address| address.parse().unwrap())
     .collect();
 
-    // Reference: the original canonical exact-address comparison.
-    c.bench_function("trusted_proxy/original_exact", |b| {
-        b.iter(|| {
-            let mut matched = 0_usize;
-            for &address in black_box(&ipv4_addresses) {
-                if black_box(exact).to_canonical() == address.to_canonical() {
-                    matched += 1;
-                }
-            }
-            black_box(matched)
-        })
-    });
-
     c.bench_function("trusted_proxy/exact", |b| {
         b.iter(|| {
             let mut matched = 0_usize;

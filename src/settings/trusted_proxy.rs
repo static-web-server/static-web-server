@@ -13,10 +13,16 @@ use std::str::FromStr;
 /// CIDR networks must have zero host bits. IPv4-mapped IPv6 addresses
 /// and networks are canonicalized to IPv4. IPv4 and IPv6 networks
 /// otherwise match only addresses of their own family
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TrustedProxy {
     network: IpAddr,
     prefix: u8,
+}
+
+impl std::fmt::Debug for TrustedProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 impl From<IpAddr> for TrustedProxy {
@@ -38,23 +44,20 @@ impl FromStr for TrustedProxy {
 
         let network = address.parse::<IpAddr>()?;
 
-        if prefix.is_empty() || !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
-            bail!("invalid CIDR prefix: {prefix}");
-        }
-
-        let prefix = prefix.parse::<u8>()?;
         let max_prefix = if network.is_ipv4() { 32 } else { 128 };
-
-        if prefix > max_prefix {
-            bail!("invalid CIDR prefix length: {prefix}");
-        }
+        // `u8::from_str` alone accepts a leading `+`.
+        let is_digits = prefix.bytes().all(|b| b.is_ascii_digit());
+        let prefix = match prefix.parse::<u8>() {
+            Ok(n) if is_digits && n <= max_prefix => n,
+            _ => bail!("invalid CIDR prefix length {prefix:?}, expected 0 to {max_prefix}"),
+        };
 
         if network_address(network, prefix) != network {
             bail!("CIDR network has non-zero host bits: {value}");
         }
 
-        // A valid IPv4-mapped IPv6 network musst ahve a prefix of at least
-        // 96 bits, otherwise the host-bit validation above would reject it.
+        // An IPv4-mapped IPv6 network has a prefix of at least 96 bits,
+        // otherwise the host-bit check above rejects it.
         if let IpAddr::V6(address) = network
             && let Some(mapped) = address.to_ipv4_mapped()
         {
@@ -203,6 +206,16 @@ mod tests {
     }
 
     #[test]
+    fn debug_format_preserves_address_list() {
+        let proxies: Vec<TrustedProxy> = ["10.42.0.0/24", "192.0.2.1"]
+            .iter()
+            .map(|value| value.parse().unwrap())
+            .collect();
+
+        assert_eq!(format!("{proxies:?}"), "[10.42.0.0/24, 192.0.2.1]");
+    }
+
+    #[test]
     fn serialization_round_trip() {
         for value in [
             "192.0.2.1",
@@ -291,12 +304,26 @@ mod tests {
     proptest! {
         #[test]
         fn prop_trusted_proxy_parse_never_panics(value in any::<String>()) {
-            if let Ok(proxy) = value.parse::<TrustedProxy>() {
-                let round_trip = proxy.to_string().parse::<TrustedProxy>();
-
-                prop_assert_eq!(round_trip.ok(), Some(proxy));
-            }
+            let _ = value.parse::<TrustedProxy>();
         }
+
+        #[test]
+        fn prop_trusted_proxy_display_round_trips(
+            ip in any::<IpAddr>(),
+            prefix in 0u8..=128,
+        ) {
+            let ip = ip.to_canonical();
+            let prefix = prefix.min(if ip.is_ipv4() { 32 } else { 128 });
+            let value = format!("{}/{prefix}", network_address(ip, prefix));
+            let proxy: TrustedProxy = value.parse().unwrap();
+
+            prop_assert!(proxy.contains(ip));
+            prop_assert_eq!(
+                proxy.to_string().parse::<TrustedProxy>().ok(),
+                Some(proxy)
+            );
+        }
+
 
         #[test]
         fn prop_ipv4_cidr_matches_prefix(
@@ -321,6 +348,24 @@ mod tests {
                 proxy.contains(Ipv4Addr::from(candidate).into()),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn invalid_prefix_lengths_have_consistent_errors() {
+        for (address, max_prefix, prefixes) in [
+            ("192.0.2.0", 32, ["", "+24", "-1", "33", "999"]),
+            ("2001:db8::", 128, ["", "+64", "-1", "129", "999"]),
+        ] {
+            for prefix in prefixes {
+                let value = format!("{address}/{prefix}");
+                let error = value.parse::<TrustedProxy>().unwrap_err();
+
+                assert_eq!(
+                    error.to_string(),
+                    format!("invalid CIDR prefix length {prefix:?}, expected 0 to {max_prefix}")
+                );
+            }
         }
     }
 

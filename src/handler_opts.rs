@@ -6,15 +6,16 @@
 //! Options shared by the request handler and the feature modules it runs.
 //!
 
+use crate::{
+    cors,
+    logger::AccessLogFormat,
+    settings::{Advanced, trusted_proxy::TrustedProxy},
+};
 use hyper::StatusCode;
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
-
-use crate::settings::trusted_proxy::TrustedProxy;
-
-use crate::{cors, logger::AccessLogFormat, settings::Advanced};
 
 #[cfg(feature = "directory-listing")]
 use crate::settings::file::DirListFmt;

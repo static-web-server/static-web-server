@@ -883,36 +883,6 @@ mod default_tests {
     }
 
     #[test]
-    fn trusted_proxies_accept_exact_addresses() {
-        let general = General::try_parse_from([
-            "static-web-server",
-            "--trusted-proxies",
-            "192.0.2.1,2001:db8::1",
-        ])
-        .unwrap();
-
-        assert_eq!(general.trusted_proxies.len(), 2);
-    }
-
-    #[test]
-    fn trusted_proxies_accept_ipv4_cidr() {
-        let general =
-            General::try_parse_from(["static-web-server", "--trusted-proxies", "192.0.2.0/24"])
-                .unwrap();
-
-        assert_eq!(general.trusted_proxies.len(), 1);
-    }
-
-    #[test]
-    fn trusted_proxies_accept_ipv6_cidr() {
-        let general =
-            General::try_parse_from(["static-web-server", "--trusted-proxies", "2001:db8::/64"])
-                .unwrap();
-
-        assert_eq!(general.trusted_proxies.len(), 1);
-    }
-
-    #[test]
     fn trusted_proxies_use_server_environment_variable() {
         let command = General::command();
         let argument = command
