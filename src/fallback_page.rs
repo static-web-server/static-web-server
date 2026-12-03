@@ -362,8 +362,16 @@ mod tests {
     }
 
     #[test]
+    fn init_leaves_a_missing_page_disabled() {
+        let opts = init_from("tests/fixtures/public/missing.html").unwrap();
+        assert!(opts.page_fallback.is_empty());
+    }
+
+    #[test]
     fn init_rejects_a_page_outside_the_root() {
         assert!(init_from("tests/fixtures/public/../markdown/article.html").is_err());
         assert!(init_from("Cargo.toml").is_err());
+        // `readme.md` is a symlink inside the root that points out of it
+        assert!(init_from("tests/fixtures/public/readme.md").is_err());
     }
 }
