@@ -5,10 +5,10 @@
 
 //! The server configuration file options (manifest)
 
+use crate::settings::trusted_proxy::TrustedProxy;
 use headers::HeaderMap;
 use serde::Deserialize;
 use serde_repr::{Deserialize_repr, Serialize_repr};
-use std::net::IpAddr;
 use std::path::Path;
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -465,9 +465,10 @@ pub struct General {
     /// Without `access-log-format`, the `response` line logs it as `client.address`.
     pub log_forwarded_for: Option<bool>,
 
-    /// Proxy IPs to log the X-Real-IP and X-Forwarded-For headers from.
-    /// Exact IPs only, no ranges. The headers are not logged when unset.
-    pub trusted_proxies: Option<Vec<IpAddr>>,
+    /// Proxy IP addresses and CIDR networks to log the X-Real-IP and X-Forwarded-For headers from.
+    /// CIDR networks must have zero host bits.
+    /// The headers are not logged when unset.
+    pub trusted_proxies: Option<Vec<TrustedProxy>>,
 
     /// Log the trace context of the `traceparent` header, taken from any client.
     pub log_trace_context: Option<bool>,

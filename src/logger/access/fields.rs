@@ -163,7 +163,7 @@ mod tests {
             log_remote_address,
             log_x_real_ip,
             log_forwarded_for,
-            trusted_proxies: vec![PROXY.parse::<SocketAddr>().unwrap().ip()],
+            trusted_proxies: vec![PROXY.parse::<SocketAddr>().unwrap().ip().into()],
             ..Default::default()
         }
     }

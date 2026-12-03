@@ -76,10 +76,9 @@ fn is_trusted_proxy(opts: &RequestHandlerOpts, remote_addr: Option<SocketAddr>) 
     remote_addr.is_some_and(|addr| is_trusted_ip(opts, addr.ip()))
 }
 
-/// Whether `ip` is one of the `trusted_proxies`, comparing both in their canonical form.
+/// Whether `ip` matches a trusted proxy address or CIDR network
 fn is_trusted_ip(opts: &RequestHandlerOpts, ip: IpAddr) -> bool {
-    let ip = ip.to_canonical();
-    opts.trusted_proxies.iter().any(|p| p.to_canonical() == ip)
+    opts.trusted_proxies.iter().any(|p| p.contains(ip))
 }
 
 /// The `X-Real-IP` address, if the request comes from a trusted proxy.
@@ -188,7 +187,7 @@ mod tests {
     fn forwarded_for_without_remote_addr_is_untrusted() {
         let req = request("X-Forwarded-For", "10.0.0.1");
         let opts = RequestHandlerOpts {
-            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1))],
+            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)).into()],
             ..Default::default()
         };
         assert_eq!(forwarded_for(&opts, &req, None), None);
@@ -198,7 +197,7 @@ mod tests {
     fn x_real_ip_untrusted() {
         let req = request("X-Real-IP", "10.0.0.1");
         let opts = RequestHandlerOpts {
-            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1))],
+            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)).into()],
             ..Default::default()
         };
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), 1234);
@@ -210,7 +209,7 @@ mod tests {
         let req = request("X-Real-IP", "10.0.0.1");
         let proxy = IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1));
         let opts = RequestHandlerOpts {
-            trusted_proxies: vec![proxy],
+            trusted_proxies: vec![proxy.into()],
             ..Default::default()
         };
         let addr = SocketAddr::new(proxy, 1234);
@@ -222,7 +221,7 @@ mod tests {
     fn x_real_ip_trusted_proxy_ipv4_mapped() {
         let req = request("X-Real-IP", "10.0.0.1");
         let opts = RequestHandlerOpts {
-            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1))],
+            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)).into()],
             ..Default::default()
         };
         let mapped = Ipv4Addr::new(172, 16, 0, 1).to_ipv6_mapped();
@@ -231,7 +230,7 @@ mod tests {
         assert_eq!(ip, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
 
         let opts = RequestHandlerOpts {
-            trusted_proxies: vec![IpAddr::V6(mapped)],
+            trusted_proxies: vec![IpAddr::V6(mapped).into()],
             ..Default::default()
         };
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)), 1234);
@@ -243,7 +242,7 @@ mod tests {
     fn x_real_ip_more_than_one_line_logs_nothing() {
         let proxy = IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1));
         let opts = RequestHandlerOpts {
-            trusted_proxies: vec![proxy],
+            trusted_proxies: vec![proxy.into()],
             ..Default::default()
         };
         let addr = SocketAddr::new(proxy, 1234);
@@ -279,10 +278,10 @@ mod tests {
         };
 
         assert!(proxy_headers_warning(&opts(false, vec![]), false).is_none());
-        assert!(proxy_headers_warning(&opts(true, vec![proxy]), false).is_none());
+        assert!(proxy_headers_warning(&opts(true, vec![proxy.into()]), false).is_none());
         let no_proxies = proxy_headers_warning(&opts(true, vec![]), false);
         assert!(no_proxies.is_some_and(|w| w.contains("no trusted proxies")));
-        let unix = proxy_headers_warning(&opts(true, vec![proxy]), true);
+        let unix = proxy_headers_warning(&opts(true, vec![proxy.into()]), true);
         assert!(unix.is_some_and(|w| w.contains("Unix socket")));
 
         let format = crate::logger::AccessLogFormat::parse("%{x_real_ip}").ok();
@@ -341,6 +340,59 @@ mod tests {
         let lines: &[&[u8]] = &[b"6.6.6.6, 7.7.7.7", b"203.0.113.50, 10.0.0.2"];
         let client = forwarded_for_lines(lines, &["10.0.0.2"]);
         assert_eq!(client, ip("203.0.113.50"));
+    }
+
+    #[test]
+    fn ipv6_cidr_peer_trusts_proxy_headers() {
+        let opts = RequestHandlerOpts {
+            trusted_proxies: vec!["2001:db8:1::/64".parse().unwrap()],
+            ..Default::default()
+        };
+        let peer = Some("[2001:db8:1::42]:1234".parse().unwrap());
+        let req = Request::get("/")
+            .header("X-Real-IP", "2001:db8:2::1")
+            .header("X-Forwarded-For", "2001:db8:2::1")
+            .body(())
+            .unwrap();
+        assert_eq!(x_real_ip(&opts, &req, peer), ip("2001:db8:2::1"));
+        assert_eq!(forwarded_for(&opts, &req, peer), ip("2001:db8:2::1"));
+    }
+
+    #[test]
+    fn ipv6_peer_outside_cidr_ignores_proxy_headers() {
+        let opts = RequestHandlerOpts {
+            trusted_proxies: vec!["2001:db8:1::/64".parse().unwrap()],
+            ..Default::default()
+        };
+        let peer = Some("[2001:db8:2::42]:1234".parse().unwrap());
+        let req = Request::get("/")
+            .header("X-Real-IP", "2001:db8:1::1")
+            .header("X-Forwarded-For", "2001:db8:1::1")
+            .body(())
+            .unwrap();
+        assert_eq!(x_real_ip(&opts, &req, peer), None);
+        assert_eq!(forwarded_for(&opts, &req, peer), None);
+    }
+
+    #[test]
+    fn forwarded_for_skips_trusted_ipv6_cidr() {
+        let lines: &[&[u8]] = &[b"6.6.6.6, 203.0.113.50, 2001:db8:1::42"];
+        let client = forwarded_for_lines(lines, &["2001:db8:1::/64"]);
+        assert_eq!(client, ip("203.0.113.50"));
+    }
+
+    #[test]
+    fn forwarded_for_skips_mapped_ipv4_cidr() {
+        let lines: &[&[u8]] = &[b"6.6.6.6, 203.0.113.50, ::ffff:10.0.0.42"];
+        let client = forwarded_for_lines(lines, &["10.0.0.0/24"]);
+        assert_eq!(client, ip("203.0.113.50"));
+    }
+
+    #[test]
+    fn forwarded_for_rejects_cidr_in_header() {
+        let lines: &[&[u8]] = &[b"203.0.113.50, 10.0.0.0/24"];
+        let client = forwarded_for_lines(lines, &["10.0.0.0/24"]);
+        assert_eq!(client, None);
     }
 
     #[test]
