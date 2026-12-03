@@ -432,6 +432,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_logging_unknown_method_is_logged_as_other() {
+        let handler = handler("toml/handler.toml", |general| general);
+        for sent in ["PROPFIND", "get"] {
+            let req = Request::builder()
+                .method(sent)
+                .uri("http://localhost/index.html")
+                .body(())
+                .unwrap();
+
+            let logged = request(&handler, req).await;
+
+            assert_eq!(logged.status, 405, "{sent}");
+            let error_page: Vec<_> = logged
+                .lines_of(ERROR_PAGE_TARGET)
+                .into_iter()
+                .filter(|l| l["level"] == "WARN")
+                .collect();
+            assert_eq!(error_page.len(), 1, "{:?}", logged.lines);
+            for line in [logged.response_line(), error_page[0]] {
+                assert_eq!(line["http.request.method"], "_OTHER", "{line}");
+                assert_eq!(line["http.request.method_original"], sent, "{line}");
+            }
+        }
+
+        // A known method has no `http.request.method_original`
+        let req = Request::get("http://localhost/missing.css")
+            .body(())
+            .unwrap();
+        let logged = request(&handler, req).await;
+        let error_page = logged.lines_of(ERROR_PAGE_TARGET);
+        for line in [logged.response_line(), error_page[0]] {
+            assert_eq!(line["http.request.method"], "GET", "{line}");
+            assert!(line.get("http.request.method_original").is_none(), "{line}");
+        }
+    }
+
+    #[tokio::test]
     async fn request_logging_redirect_logs_status_301() {
         let handler = handler("toml/redirects.toml", |general| General {
             root: "tests/fixtures/public".into(),

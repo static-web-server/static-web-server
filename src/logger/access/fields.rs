@@ -9,9 +9,12 @@
 //! Addresses are only logged when their option is enabled: `client.address` is the
 //! `X-Forwarded-For` client, else the `X-Real-IP` address, else the remote address, and
 //! `network.peer.address` is the remote address. IPv4-mapped IPv6 addresses are logged as IPv4.
+//!
+//! A method outside the semantic-convention list is logged as `_OTHER`, with the method sent in
+//! `http.request.method_original`, so a client cannot add values to `http.request.method`.
 
-use hyper::Uri;
 use hyper::header::HeaderValue;
+use hyper::{Method, Uri};
 use std::borrow::Cow;
 use std::net::IpAddr;
 
@@ -23,6 +26,8 @@ use super::render::{MAX_ESCAPED_LEN, request_target};
 pub(super) struct ResponseFields<'a> {
     /// `http.request.method`
     pub(super) method: &'a str,
+    /// `http.request.method_original`, only when `method` is `_OTHER`.
+    pub(super) method_original: Option<&'a str>,
     /// `url.path`
     pub(super) path: &'a str,
     /// `url.query`, without the leading `?`, `None` when empty.
@@ -51,8 +56,10 @@ impl<'a> ResponseFields<'a> {
         duration: f64,
     ) -> Self {
         let (path, query) = url_path_query(&log.uri);
+        let (method, method_original) = request_method(&log.method);
         Self {
-            method: log.method.as_str(),
+            method,
+            method_original,
             path,
             query,
             status,
@@ -62,6 +69,31 @@ impl<'a> ResponseFields<'a> {
             client_address: log.forwarded_for.or(log.x_real_ip).or(log.remote_ip),
             peer_address: log.remote_ip,
         }
+    }
+}
+
+/// The methods `http.request.method` logs as sent: the stable well-known values of the semantic
+/// conventions.
+const KNOWN_METHODS: [Method; 9] = [
+    Method::CONNECT,
+    Method::DELETE,
+    Method::GET,
+    Method::HEAD,
+    Method::OPTIONS,
+    Method::PATCH,
+    Method::POST,
+    Method::PUT,
+    Method::TRACE,
+];
+
+/// The `http.request.method` and `http.request.method_original` of `method`: a known method as
+/// is, any other one (also a known name in another case, e.g. `get`) as `_OTHER`, with the method
+/// sent as the original.
+pub(crate) fn request_method(method: &Method) -> (&str, Option<&str>) {
+    if KNOWN_METHODS.contains(method) {
+        (method.as_str(), None)
+    } else {
+        ("_OTHER", Some(method.as_str()))
     }
 }
 
@@ -150,6 +182,7 @@ mod tests {
             fields,
             ResponseFields {
                 method: "HEAD",
+                method_original: None,
                 path: "/a/b.css",
                 query: Some("v=1&w=2"),
                 status: 304,
@@ -260,6 +293,39 @@ mod tests {
         let log = access_log(&opts, &req, "[2001:db8::1]:1234");
         let fields = ResponseFields::new(&log, 200, Some(1), 0.0);
         assert_eq!(fields.client_address, ip("2001:db8::1"), "IPv6 kept as is");
+    }
+
+    #[test]
+    fn request_method_maps_unknown_methods_to_other() {
+        for method in KNOWN_METHODS {
+            assert_eq!(request_method(&method), (method.as_str(), None));
+        }
+        for sent in [
+            "PROPFIND",
+            "get",
+            "QUERY",
+            "X-v8kCjliRqqtoS6Yfm1LgZ1X77NndH28fT",
+        ] {
+            let method = Method::from_bytes(sent.as_bytes()).unwrap();
+            assert_eq!(request_method(&method), ("_OTHER", Some(sent)), "{sent}");
+        }
+    }
+
+    #[test]
+    fn response_fields_of_an_unknown_method() {
+        let req = Request::builder()
+            .method("PROPFIND")
+            .uri("/")
+            .body(())
+            .unwrap();
+        let log = access_log(&RequestHandlerOpts::default(), &req, PROXY);
+
+        let fields = ResponseFields::new(&log, 405, Some(0), 0.0);
+
+        assert_eq!(
+            (fields.method, fields.method_original),
+            ("_OTHER", Some("PROPFIND"))
+        );
     }
 
     #[test]

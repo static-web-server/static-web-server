@@ -118,9 +118,11 @@ fn error_response_inner(
     log_warning: bool,
 ) -> Result<Response<Body>> {
     if log_warning {
+        let (method, method_original) = logger::access::request_method(method);
         let (path, query) = logger::access::url_path_query(uri);
         tracing::warn!(
-            http.request.method = method.as_str(),
+            http.request.method = method,
+            http.request.method_original = method_original,
             url.path = path,
             url.query = query,
             http.response.status_code = status_code.as_u16(),

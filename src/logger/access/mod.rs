@@ -32,7 +32,7 @@ mod render;
 use fields::ResponseFields;
 use format::AccessLogFormat;
 
-pub(crate) use fields::url_path_query;
+pub(crate) use fields::{request_method, url_path_query};
 
 /// The target of the line of a custom format and of the level check in [`enabled`], kept from the
 /// former module path for log filters.
@@ -169,6 +169,7 @@ impl AccessLog {
                     target: DEFAULT_TARGET,
                     {
                         http.request.method = fields.method,
+                        http.request.method_original = fields.method_original,
                         url.path = fields.path,
                         url.query = fields.query,
                         http.response.status_code = fields.status,
