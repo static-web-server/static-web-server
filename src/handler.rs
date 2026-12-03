@@ -7,7 +7,7 @@
 //!
 
 use hyper::{Request, Response, StatusCode};
-use std::{future::Future, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{future::Future, net::SocketAddr, sync::Arc};
 use tracing::Instrument;
 
 use crate::body::Body;
@@ -33,11 +33,13 @@ use crate::fallback_page;
 use crate::metrics;
 
 use crate::{
-    Error, Result, access_logs, control_headers, cors, custom_headers, error_page,
+    Error, Result, control_headers, cors, custom_headers, error_page,
     exts::http::MethodExt,
-    health, maintenance_mode, redirects, rewrites, security_headers,
+    health,
+    logger::{access, trace_context},
+    maintenance_mode, redirects, rewrites, security_headers,
     static_files::{self, HandleOpts},
-    text_charset, trace_context, virtual_hosts,
+    text_charset, virtual_hosts,
 };
 
 pub use crate::handler_opts::RequestHandlerOpts;
@@ -81,9 +83,9 @@ impl RequestHandler {
         // Rewrites replace the request URI and `Host`, so keep the ones the client sent for the
         // access log. They are copied before the future below runs, so in the span as well
         let access_log = span.in_scope(|| {
-            access_logs::enabled(&self.opts, req).then(|| {
+            access::enabled(&self.opts, req).then(|| {
                 let format = self.opts.access_log_format.as_ref();
-                access_logs::AccessLog::new(format, &self.opts, req, remote_addr)
+                access::AccessLog::new(format, &self.opts, req, remote_addr)
             })
         });
 
@@ -235,6 +237,10 @@ impl RequestHandler {
                     }
                 };
 
+                // Custom headers also match the path of the file served
+                let served_path =
+                    custom_headers::served_path(&self.opts, &resp, file_path.as_deref(), base_path);
+
                 // Check for a fallback response
                 #[cfg(feature = "fallback-page")]
                 let resp = fallback_page::post_process(&self.opts, req, resp)?;
@@ -273,13 +279,13 @@ impl RequestHandler {
                 // Append security headers
                 let resp = security_headers::post_process(&self.opts, req, resp)?;
 
-                Ok((resp, file_path, false))
+                Ok((resp, served_path, false))
             }
             .await;
 
             // Add/update custom headers
-            let result = result.and_then(|(resp, file_path, early)| {
-                custom_headers::post_process(&self.opts, req, resp, file_path.as_ref(), early)
+            let result = result.and_then(|(resp, served_path, early)| {
+                custom_headers::post_process(&self.opts, req, resp, served_path.as_deref(), early)
             });
 
             // The access log line is written once the response body is sent
@@ -316,8 +322,9 @@ impl RequestHandler {
     }
 }
 
-/// A response together with the served file path and whether it was returned early.
-type Early = (Response<Body>, Option<PathBuf>, bool);
+/// A response together with the rule path of the file it serves, for custom headers, and
+/// whether it was returned early.
+type Early = (Response<Body>, Option<String>, bool);
 
 /// Marks a response that was returned before the static file handler ran.
 fn early(resp: Response<Body>) -> Early {
@@ -344,7 +351,7 @@ mod tests {
             {
                 let in_span = ctx
                     .event_span(event)
-                    .is_some_and(|s| s.name() == trace_context::SPAN_NAME);
+                    .is_some_and(|s| s.name() == trace_context::request_span::NAME);
                 self.0.lock().unwrap().push(in_span);
             }
         }
@@ -364,7 +371,7 @@ mod tests {
             opts: Arc::new(RequestHandlerOpts {
                 log_trace_context: true,
                 log_forwarded_for: true,
-                trusted_proxies: vec![remote_addr.ip()],
+                trusted_proxies: vec![remote_addr.ip().into()],
                 ..Default::default()
             }),
         };

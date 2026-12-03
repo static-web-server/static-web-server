@@ -6,14 +6,16 @@
 //! Options shared by the request handler and the feature modules it runs.
 //!
 
+use crate::{
+    cors,
+    logger::AccessLogFormat,
+    settings::{Advanced, trusted_proxy::TrustedProxy},
+};
 use hyper::StatusCode;
 use std::{
-    net::IpAddr,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
-
-use crate::{access_log_format::AccessLogFormat, cors, settings::Advanced};
 
 #[cfg(feature = "directory-listing")]
 use crate::settings::file::DirListFmt;
@@ -111,8 +113,8 @@ pub struct RequestHandlerOpts {
     /// Log the client address from the X-Forwarded-For header,
     /// the rightmost address not in `trusted_proxies`. Entries must be bare IP addresses.
     pub log_forwarded_for: bool,
-    /// Proxy IPs (exact, no ranges) to log the X-Real-IP and X-Forwarded-For headers from, none if empty.
-    pub trusted_proxies: Vec<IpAddr>,
+    /// Proxy IP addresses and CIDR networks to log the X-Real-IP and X-Forwarded-For headers from, none if empty.
+    pub trusted_proxies: Vec<TrustedProxy>,
     /// Log the trace context of the `traceparent` header.
     pub log_trace_context: bool,
     /// Redirect trailing slash feature.

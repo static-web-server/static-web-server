@@ -359,7 +359,7 @@ mod tests {
         let format = "%{x_real_ip} %{forwarded_for}";
         let general = |general| General {
             trusted_proxies: vec![
-                REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip(),
+                REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip().into(),
                 "10.0.0.1".parse().unwrap(),
             ],
             ..with_format(format)(general)
@@ -370,6 +370,44 @@ mod tests {
         let access = access_log_lines(&lines);
         assert_eq!(access.len(), 1, "{lines:?}");
         assert_eq!(access[0]["message"], "203.0.113.7 203.0.113.195");
+    }
+
+    #[tokio::test]
+    async fn access_log_format_proxy_tokens_accept_trusted_cidrs() {
+        let format = "%{x_real_ip} %{forwarded_for}";
+        let general = |general| General {
+            trusted_proxies: vec![
+                "127.0.0.0/24".parse().unwrap(),
+                "10.0.0.0/24".parse().unwrap(),
+            ],
+            ..with_format(format)(general)
+        };
+
+        let (_, lines) = log_lines("toml/handler.toml", general, proxied_request()).await;
+
+        let access = access_log_lines(&lines);
+
+        assert_eq!(access.len(), 1, "{lines:?}");
+        assert_eq!(access[0]["message"], "203.0.113.7 203.0.113.195");
+    }
+
+    #[tokio::test]
+    async fn access_log_format_proxy_tokens_reject_peer_outside_cidr() {
+        let format = "%{x_real_ip} %{forwarded_for}";
+        let general = |general| General {
+            trusted_proxies: vec![
+                "127.0.1.0/24".parse().unwrap(),
+                "10.0.0.0/24".parse().unwrap(),
+            ],
+            ..with_format(format)(general)
+        };
+
+        let (_, lines) = log_lines("toml/handler.toml", general, proxied_request()).await;
+
+        let access = access_log_lines(&lines);
+
+        assert_eq!(access.len(), 1, "{lines:?}");
+        assert_eq!(access[0]["message"], "- -");
     }
 
     #[tokio::test]
@@ -388,7 +426,7 @@ mod tests {
     async fn access_log_format_forwarded_for_stops_at_a_malformed_entry() {
         let format = "%{forwarded_for}";
         let general = |general| General {
-            trusted_proxies: vec![REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip()],
+            trusted_proxies: vec![REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip().into()],
             ..with_format(format)(general)
         };
         let req = Request::get("http://localhost/index.html")
@@ -407,7 +445,7 @@ mod tests {
     async fn access_log_format_x_real_ip_more_than_one_line_logs_nothing() {
         let format = "%{x_real_ip}";
         let general = |general| General {
-            trusted_proxies: vec![REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip()],
+            trusted_proxies: vec![REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip().into()],
             ..with_format(format)(general)
         };
         let req = Request::get("http://localhost/index.html")
