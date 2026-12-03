@@ -371,7 +371,7 @@ mod tests {
             opts: Arc::new(RequestHandlerOpts {
                 log_trace_context: true,
                 log_forwarded_for: true,
-                trusted_proxies: vec![remote_addr.ip()],
+                trusted_proxies: vec![remote_addr.ip().into()],
                 ..Default::default()
             }),
         };

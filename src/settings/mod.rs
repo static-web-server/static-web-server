@@ -19,6 +19,7 @@ pub mod cli;
 #[doc(hidden)]
 pub mod cli_output;
 pub mod file;
+pub mod trusted_proxy;
 
 pub use cli::Commands;
 

@@ -13,11 +13,12 @@
 mod tests {
     use hyper::{Method, Request};
     use std::io::Write;
-    use std::net::{IpAddr, SocketAddr};
+    use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
 
     use static_web_server::handler::RequestHandler;
     use static_web_server::settings::cli::General;
+    use static_web_server::settings::trusted_proxy::TrustedProxy;
     use static_web_server::testing::fixtures::{
         REMOTE_ADDR, fixture_req_handler, fixture_req_handler_opts, fixture_settings,
     };
@@ -205,7 +206,7 @@ mod tests {
     ///
     /// The client `203.0.113.195` sends `X-Forwarded-For: 6.6.6.6`, `INNER_PROXY`
     /// appends the client to that line, and `REMOTE_ADDR` adds a line with `INNER_PROXY`.
-    async fn proxy_request_log_line(trusted_proxies: Vec<IpAddr>) -> serde_json::Value {
+    async fn proxy_request_log_line(trusted_proxies: Vec<TrustedProxy>) -> serde_json::Value {
         let handler = handler("toml/handler.toml", |general| General {
             log_x_real_ip: true,
             log_forwarded_for: true,
@@ -228,7 +229,7 @@ mod tests {
     async fn request_logging_trusted_proxy_logs_real_client_ips() {
         let proxy = REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip();
 
-        let line = proxy_request_log_line(vec![proxy, INNER_PROXY.parse().unwrap()]).await;
+        let line = proxy_request_log_line(vec![proxy.into(), INNER_PROXY.parse().unwrap()]).await;
 
         assert_eq!(line["x_real_ip"], "203.0.113.7");
         assert_eq!(
@@ -238,10 +239,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_logging_trusted_cidr_proxies_log_real_client_ips() {
+        let line = proxy_request_log_line(vec![
+            "127.0.0.0/24".parse().unwrap(),
+            "198.51.100.0/24".parse().unwrap(),
+        ])
+        .await;
+
+        assert_eq!(line["x_real_ip"], "203.0.113.7");
+        assert_eq!(line["real_remote_ip"], "203.0.113.195");
+    }
+
+    #[tokio::test]
+    async fn request_logging_untrusted_cidr_peer_omits_real_client_ips() {
+        let line = proxy_request_log_line(vec![
+            "127.0.1.0/24".parse().unwrap(),
+            "198.51.100.0/24".parse().unwrap(),
+        ])
+        .await;
+
+        assert!(line.get("x_real_ip").is_none(), "{line}");
+        assert!(line.get("real_remote_ip").is_none(), "{line}");
+    }
+
+    #[tokio::test]
+    async fn request_logging_inner_proxy_outside_cidr_is_logged_as_client() {
+        let line = proxy_request_log_line(vec![
+            "127.0.0.0/24".parse().unwrap(),
+            "198.51.101.0/24".parse().unwrap(),
+        ])
+        .await;
+
+        assert_eq!(line["x_real_ip"], "203.0.113.7");
+        assert_eq!(line["real_remote_ip"], INNER_PROXY);
+    }
+
+    #[tokio::test]
     async fn request_logging_unlisted_inner_proxy_is_logged_as_the_client() {
         let proxy = REMOTE_ADDR.parse::<SocketAddr>().unwrap().ip();
 
-        let line = proxy_request_log_line(vec![proxy]).await;
+        let line = proxy_request_log_line(vec![proxy.into()]).await;
 
         assert_eq!(line["real_remote_ip"], INNER_PROXY);
     }

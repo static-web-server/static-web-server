@@ -11,7 +11,9 @@
 
 use clap::Parser;
 use hyper::StatusCode;
-use std::{net::IpAddr, path::PathBuf};
+use std::path::PathBuf;
+
+use crate::settings::trusted_proxy::TrustedProxy;
 
 #[cfg(feature = "directory-listing")]
 use crate::settings::file::DirListFmt;
@@ -641,10 +643,12 @@ pub struct General {
         action = clap::ArgAction::Set,
         env = "SERVER_TRUSTED_PROXIES",
     )]
-    /// List of proxy IPs to use the X-Real-IP and X-Forwarded-For headers from.
-    /// The default trusts no one, so the headers are not logged unless set.
-    /// Exact IPs only, no ranges. IPv4 entries also match their IPv4-mapped IPv6 form (`::ffff:a.b.c.d`).
-    pub trusted_proxies: Vec<IpAddr>,
+    /// List of proxy IP addresses and CIDR networks to trust for X-Real-IP and X-Forwarded-For.
+    /// Examples: `192.0.2.1`, `192.0.2.0/24`, `2001:db8::/64`.
+    /// CIDR networks must have zero host bits.
+    /// The default trusts no proxies.
+    /// IPv4 entries also match their IPv4-mapped IPv6 form (`::ffff:a.b.c.d`).
+    pub trusted_proxies: Vec<TrustedProxy>,
 
     #[arg(
         long,
@@ -876,6 +880,43 @@ mod default_tests {
     fn ipv6_only_flag_enables_ipv6_only() {
         let general = General::try_parse_from(["static-web-server", "--ipv6-only"]).unwrap();
         assert!(general.ipv6_only);
+    }
+
+    #[test]
+    fn trusted_proxies_use_server_environment_variable() {
+        let command = General::command();
+        let argument = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "trusted_proxies")
+            .unwrap();
+
+        assert_eq!(
+            argument.get_env(),
+            Some(OsStr::new("SERVER_TRUSTED_PROXIES"))
+        );
+    }
+
+    #[test]
+    fn trusted_proxies_accept_mixed_addresses_and_networks() {
+        let general = General::try_parse_from([
+            "static-web-server",
+            "--trusted-proxies",
+            "192.0.2.1,198.51.100.0/24,2001:db8::/64",
+        ])
+        .unwrap();
+
+        assert_eq!(general.trusted_proxies.len(), 3);
+        assert!(general.trusted_proxies[0].contains("192.0.2.1".parse().unwrap()));
+        assert!(general.trusted_proxies[1].contains("198.51.100.42".parse().unwrap()));
+        assert!(general.trusted_proxies[2].contains("2001:db8::42".parse().unwrap()));
+    }
+
+    #[test]
+    fn trusted_proxies_reject_invalid_cidr() {
+        for value in ["192.0.2.0/33", "2001:db8::/129", "192.0.2.0/"] {
+            let result = General::try_parse_from(["static-web-server", "--trusted-proxies", value]);
+            assert!(result.is_err(), "accepted invalid CIDR: {value}");
+        }
     }
 
     #[test]
