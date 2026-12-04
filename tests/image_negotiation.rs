@@ -279,6 +279,22 @@ pub mod tests {
         assert_serves(resp, "sws.png", "image/png").await;
     }
 
+    #[tokio::test]
+    async fn image_negotiation_custom_headers_match_request_and_variant() {
+        let handler = handler("toml/image_negotiation_custom_headers.toml");
+        for (accept, avif, webp) in [
+            (CHROME, Some("1"), None),
+            ("image/webp", None, Some("1")),
+            ("*/*", None, None),
+        ] {
+            let resp = get(&handler, "/sws.jpg", accept).await;
+            assert_eq!(resp.status(), 200, "{accept}");
+            assert_eq!(header(&resp, "x-jpeg"), Some("1"), "{accept}");
+            assert_eq!(header(&resp, "x-avif"), avif, "{accept}");
+            assert_eq!(header(&resp, "x-webp"), webp, "{accept}");
+        }
+    }
+
     #[cfg(feature = "mem-cache")]
     #[tokio::test]
     async fn image_negotiation_mem_cache_keeps_formats_apart() {

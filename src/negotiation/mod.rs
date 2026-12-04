@@ -14,6 +14,12 @@
 
 pub(crate) mod image;
 
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use std::path::{Component, Path, PathBuf};
+
+use crate::fs::meta::try_metadata;
+use crate::fs::path::{PathExt, names_dir, sanitize_path};
+
 /// Escape set used when converting a resolved file path back into a URI path.
 ///
 /// The returned URI is percent-decoded again by `sanitize_path` in the
@@ -21,27 +27,29 @@ pub(crate) mod image;
 /// round-trip lossless for file names that contain it.
 const URI_PATH_ESCAPE: &AsciiSet = &CONTROLS.add(b'%');
 
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
-use std::path::{Component, Path, PathBuf};
-
-use crate::fs::meta::try_metadata;
-use crate::fs::path::{PathExt, sanitize_path};
-
 /// Returns the URI path of the first variant of the file at `uri_path`
 /// found on disk, trying `suffixes` in order.
 ///
 /// The URI path returned is built from the variant path relative to
 /// `base_path`. The static-files handler sanitizes it and applies the
-/// containment, symlink and hidden-file checks again before serving it. `None` when no variant is
-/// found, the original is not a file, the path is hidden, or a suffix is not
-/// made of ASCII letters, digits and `-` only, which keeps a suffix taken from
-/// a request header from adding a path component.
+/// containment, symlink and hidden-file checks again before serving it.
+///
+/// `None` when no variant is found, the original is not a file, the path is
+/// hidden or names a directory (`/photo.jpg/`, for which the file layer serves
+/// no file either), or a suffix is not made of ASCII letters, digits and `-`
+/// only, which keeps a suffix taken from a request header from adding a path
+/// component.
 pub(crate) fn try_variant_uri<'a>(
     base_path: &Path,
     uri_path: &str,
     include_hidden: bool,
     suffixes: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
+    // The original is not served for such a path, so neither is a variant
+    if names_dir(uri_path) {
+        return None;
+    }
+
     // SECURITY: percent-decode and strip traversal components before
     // touching the filesystem.
     let file_path = sanitize_path(base_path, uri_path).ok()?;
@@ -307,14 +315,17 @@ mod tests {
     #[test]
     fn variant_uri_names_variant_not_request_tail() {
         let (_tmp, base) = variant_root();
-        for uri_path in [
-            "/index.html/",
-            "/index.html%2F",
-            "/index.html/.",
-            "/./index.html",
-        ] {
+        for uri_path in ["/./index.html", "//index.html", "/../index.html"] {
             let result = variant_uri(&base, uri_path, &["fr"]);
             assert_eq!(result.as_deref(), Some("/index.html.fr"), "{uri_path}");
+        }
+    }
+
+    #[test]
+    fn variant_uri_none_for_path_naming_a_directory() {
+        let (_tmp, base) = variant_root();
+        for uri_path in ["/index.html/", "/index.html%2F", "/index.html/."] {
+            assert_eq!(variant_uri(&base, uri_path, &["fr"]), None, "{uri_path}");
         }
     }
 
