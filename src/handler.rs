@@ -241,6 +241,14 @@ impl RequestHandler {
                 let served_path =
                     custom_headers::served_path(&self.opts, &resp, file_path.as_deref(), base_path);
 
+                // The fallback page serves its own path under the root
+                #[cfg(feature = "fallback-page")]
+                let served_path = if fallback_page::can_serve(&self.opts, req, resp.status()) {
+                    fallback_page::served_path(&self.opts)
+                } else {
+                    served_path
+                };
+
                 // Check for a fallback response
                 #[cfg(feature = "fallback-page")]
                 let resp = fallback_page::post_process(&self.opts, req, resp)?;
