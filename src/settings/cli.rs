@@ -5,9 +5,15 @@
 
 //! The server CLI options.
 
+// Unoptimized, clap's derived `augment_args` for `General` takes a ~514 KB stack frame,
+// run once at startup. `unknown_lints`: stable clippy doesn't know the lint yet.
+#![allow(unknown_lints, clippy::large_unopt_stack_frames)]
+
 use clap::Parser;
 use hyper::StatusCode;
-use std::{net::IpAddr, path::PathBuf};
+use std::path::PathBuf;
+
+use crate::settings::trusted_proxy::TrustedProxy;
 
 #[cfg(feature = "directory-listing")]
 use crate::settings::file::DirListFmt;
@@ -217,7 +223,7 @@ pub struct General {
     #[cfg(feature = "fallback-page")]
     #[cfg_attr(docsrs, doc(cfg(feature = "fallback-page")))]
     #[arg(long, default_value = "", value_parser = value_parser_pathbuf, env = "SERVER_FALLBACK_PAGE")]
-    /// A HTML file path (not relative to the root) used for GET requests when the requested path doesn't exist. The fallback page is served with a 200 status code, useful when using client routers. Requests for missing assets keep their 404: those whose `Sec-Fetch-Dest` is not a document or frame or, without that header, a non-HTML extension (like `/favicon.ico`) not asking for `text/html`. If the path doesn't exist then the feature is not activated.
+    /// A HTML file path (not relative to the root, but it must be inside the root directory) used for GET requests when the requested path doesn't exist. The fallback page is served with a 200 status code, useful when using client routers. Requests for missing assets keep their 404: those whose `Sec-Fetch-Dest` is not a document or frame or, without that header, a non-HTML extension (like `/favicon.ico`) not asking for `text/html`. If the path doesn't exist then the feature is not activated. A path outside the root directory fails startup.
     pub page_fallback: PathBuf,
 
     #[arg(long, short = 'g', default_value = "error", env = "SERVER_LOG_LEVEL")]
@@ -600,6 +606,7 @@ pub struct General {
         env = "SERVER_LOG_REMOTE_ADDRESS",
     )]
     /// Log the remote address of each request, if available.
+    /// Without --access-log-format, the `response` line logs it as `network.peer.address`, and as `client.address` unless a proxy header gives the client.
     pub log_remote_address: bool,
 
     #[arg(
@@ -613,6 +620,7 @@ pub struct General {
     )]
     /// Log the X-Real-IP header of requests from --trusted-proxies.
     /// The proxy must overwrite the header. If the request has more than one X-Real-IP line, nothing is logged.
+    /// Without --access-log-format, the `response` line logs it as `client.address`, unless --log-forwarded-for gives one.
     pub log_x_real_ip: bool,
 
     #[arg(
@@ -628,6 +636,7 @@ pub struct General {
     /// It is the rightmost address not in --trusted-proxies, so every proxy in the chain must be listed
     /// and must append to or overwrite the header itself. Otherwise the address of an unlisted proxy is logged.
     /// Entries must be bare IP addresses. If one that is reached is empty or can't be parsed (e.g. `ip:port`), nothing is logged.
+    /// Without --access-log-format, the `response` line logs it as `client.address`.
     pub log_forwarded_for: bool,
 
     #[arg(
@@ -637,10 +646,24 @@ pub struct General {
         action = clap::ArgAction::Set,
         env = "SERVER_TRUSTED_PROXIES",
     )]
-    /// List of proxy IPs to use the X-Real-IP and X-Forwarded-For headers from.
-    /// The default trusts no one, so the headers are not logged unless set.
-    /// Exact IPs only, no ranges. IPv4 entries also match their IPv4-mapped IPv6 form (`::ffff:a.b.c.d`).
-    pub trusted_proxies: Vec<IpAddr>,
+    /// List of proxy IP addresses and CIDR networks to trust for X-Real-IP and X-Forwarded-For.
+    /// Examples: `192.0.2.1`, `192.0.2.0/24`, `2001:db8::/64`.
+    /// CIDR networks must have zero host bits.
+    /// The default trusts no proxies.
+    /// IPv4 entries also match their IPv4-mapped IPv6 form (`::ffff:a.b.c.d`).
+    pub trusted_proxies: Vec<TrustedProxy>,
+
+    #[arg(
+        long,
+        default_value = "false",
+        default_missing_value("true"),
+        num_args(0..=1),
+        require_equals(false),
+        action = clap::ArgAction::Set,
+        env = "SERVER_LOG_TRACE_CONTEXT",
+    )]
+    /// Add the `trace_id`, `span_id` and `trace_flags` fields of a valid W3C `traceparent` request header to the log lines of the request. The header is taken from any client, so the fields are only reliable behind a proxy that sets or replaces it. Requires `--log-format json`.
+    pub log_trace_context: bool,
 
     #[arg(
         long,
@@ -872,6 +895,43 @@ mod default_tests {
     fn ipv6_only_flag_enables_ipv6_only() {
         let general = General::try_parse_from(["static-web-server", "--ipv6-only"]).unwrap();
         assert!(general.ipv6_only);
+    }
+
+    #[test]
+    fn trusted_proxies_use_server_environment_variable() {
+        let command = General::command();
+        let argument = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "trusted_proxies")
+            .unwrap();
+
+        assert_eq!(
+            argument.get_env(),
+            Some(OsStr::new("SERVER_TRUSTED_PROXIES"))
+        );
+    }
+
+    #[test]
+    fn trusted_proxies_accept_mixed_addresses_and_networks() {
+        let general = General::try_parse_from([
+            "static-web-server",
+            "--trusted-proxies",
+            "192.0.2.1,198.51.100.0/24,2001:db8::/64",
+        ])
+        .unwrap();
+
+        assert_eq!(general.trusted_proxies.len(), 3);
+        assert!(general.trusted_proxies[0].contains("192.0.2.1".parse().unwrap()));
+        assert!(general.trusted_proxies[1].contains("198.51.100.42".parse().unwrap()));
+        assert!(general.trusted_proxies[2].contains("2001:db8::42".parse().unwrap()));
+    }
+
+    #[test]
+    fn trusted_proxies_reject_invalid_cidr() {
+        for value in ["192.0.2.0/33", "2001:db8::/129", "192.0.2.0/"] {
+            let result = General::try_parse_from(["static-web-server", "--trusted-proxies", value]);
+            assert!(result.is_err(), "accepted invalid CIDR: {value}");
+        }
     }
 
     #[test]

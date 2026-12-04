@@ -6,14 +6,16 @@
 //! Options shared by the request handler and the feature modules it runs.
 //!
 
+use crate::{
+    cors,
+    logger::AccessLogFormat,
+    settings::{Advanced, trusted_proxy::TrustedProxy},
+};
 use hyper::StatusCode;
 use std::{
-    net::IpAddr,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
-
-use crate::{access_log_format::AccessLogFormat, cors, settings::Advanced};
 
 #[cfg(feature = "directory-listing")]
 use crate::settings::file::DirListFmt;
@@ -105,14 +107,19 @@ pub struct RequestHandlerOpts {
     /// Compiled access log format.
     pub access_log_format: Option<AccessLogFormat>,
     /// Log remote address feature.
+    /// Without `access_log_format`, the `response` line logs it as `network.peer.address`, and as `client.address` unless a proxy header gives the client.
     pub log_remote_address: bool,
     /// Log the X-Real-IP header.
+    /// Without `access_log_format`, the `response` line logs it as `client.address`, unless `log_forwarded_for` gives one.
     pub log_x_real_ip: bool,
     /// Log the client address from the X-Forwarded-For header,
     /// the rightmost address not in `trusted_proxies`. Entries must be bare IP addresses.
+    /// Without `access_log_format`, the `response` line logs it as `client.address`.
     pub log_forwarded_for: bool,
-    /// Proxy IPs (exact, no ranges) to log the X-Real-IP and X-Forwarded-For headers from, none if empty.
-    pub trusted_proxies: Vec<IpAddr>,
+    /// Proxy IP addresses and CIDR networks to log the X-Real-IP and X-Forwarded-For headers from, none if empty.
+    pub trusted_proxies: Vec<TrustedProxy>,
+    /// Log the trace context of the `traceparent` header.
+    pub log_trace_context: bool,
     /// Redirect trailing slash feature.
     pub redirect_trailing_slash: bool,
     /// Ignore hidden files feature.
@@ -186,6 +193,7 @@ impl Default for RequestHandlerOpts {
             log_x_real_ip: false,
             log_forwarded_for: false,
             trusted_proxies: Vec::new(),
+            log_trace_context: false,
             redirect_trailing_slash: true,
             include_hidden: true,
             follow_symlinks: true,

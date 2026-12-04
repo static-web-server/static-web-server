@@ -47,3 +47,8 @@ harness = false
 name = "security_basic_auth"
 path = "security_basic_auth.rs"
 harness = false
+
+[[bench]]
+name = "security_trusted_proxy"
+path = "security_trusted_proxy.rs"
+harness = false

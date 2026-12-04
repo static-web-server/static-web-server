@@ -42,11 +42,12 @@ bin/server.rs → settings/ → server/ (mod.rs, opts.rs) → service.rs → han
 | `control_headers.rs`, `security_headers.rs`, `custom_headers.rs`, `text_charset.rs` | Post-processing header steps |
 | `health.rs`, `cors.rs`, `basic_auth.rs`, `metrics.rs`, `maintenance_mode.rs`, `redirects.rs`, `rewrites.rs`, `virtual_hosts.rs`, `markdown.rs`, `negotiation/image.rs` | Pre-processing steps |
 | `negotiation/` | `mod.rs::try_variant_uri()`: picks the first `file.ext.<suffix>` variant on disk from ranked suffixes, applies the hidden-file policy, rebuilds the URI; `image.rs` ranks AVIF/WebP from `Accept` |
+| `url_rules/` | Shared by redirects and rewrites: `UrlRule` and `find()` (`mod.rs`), glob → regex (`glob.rs`), `host` matching (`host.rs`), placeholders and query forwarding (`destination.rs`). Sources match `fs::path::rule_path`, not the raw request path |
 | `error_page.rs`, `fallback_page.rs` | 404/50x pages, SPA fallback |
 | `exts/` | `http.rs` (`MethodExt`, `HTTP_SUPPORTED_METHODS`), `headers/` (`Accept-Encoding`, q-values, `ContentCoding`), `mime.rs` (compressible detection) |
 | `mem_cache/` | In-memory file cache (`mini-moka`), keyed by `(path, ContentCoding)` |
 | `directory_listing/` | HTML/JSON index, sorting, tar.gz download |
-| `access_logs.rs`, `access_log_format.rs`, `log_addr.rs`, `logger.rs` | Per-request access log and its compiled format, trusted-proxy address logging, tracing setup |
+| `logger/` | `mod.rs` (subscriber setup, `LogFormat`), `file.rs` (non-blocking log file), `access/` (`mod.rs` access log line, `fields.rs` OpenTelemetry field names of the default line, `format.rs` `%{token}` parser, `render.rs`), `addr.rs` (trusted-proxy addresses), `trace_context/` (`traceparent.rs` parser, `request_span.rs`, `body.rs` body wrapper, `json.rs` top-level JSON fields). Log targets keep the former module paths (`static_web_server::access_logs`, `::log_addr`, `::trace_context`) |
 | `body.rs` | `Body = BoxBody<Bytes, io::Error>` with `empty()`, `full()`, `stream()` |
 | `error.rs` | `Result<T>`, `Error` (anyhow); re-exports `Context`, `anyhow!`, `bail!` |
 | `testing.rs` | `testing::fixtures` helpers (`#[doc(hidden)]`) |
@@ -64,8 +65,8 @@ bin/server.rs → settings/ → server/ (mod.rs, opts.rs) → service.rs → han
 | 4 | Basic auth | 401. Applies to `OPTIONS` too, except a CORS preflight (CORS on, `Origin` + `Access-Control-Request-Method`) |
 | 5 | Metrics endpoint (after auth, so `/metrics` is protected) | Yes |
 | 6 | Maintenance mode | 503 or configured status |
-| 7 | Redirects | 301/302 |
-| 8 | Rewrites | Yes when the rule has `redirect`; else rewrites the URI and continues |
+| 7 | Redirects | 301/302; 414 when rules exist and the rule path is longer than 8 KiB |
+| 8 | Rewrites | No (rewrites the URI, and `Host` for a destination with an authority); 414 when rules exist and the rule path is longer than 8 KiB, or for a destination longer than a URI; 500 for an invalid one |
 | 9 | Virtual hosts | No (swaps `base_path` by `Host`) |
 | 10 | Markdown negotiation (`--accept-markdown`), then image negotiation (`--image-negotiation`) | No (swaps the URI path to the `.md` or `.avif`/`.webp` variant; an image variant that fails in step 11 is retried as the original) |
 | 11 | `static_files::handle()`: mem-cache lookup (`GET`/`HEAD`), sanitize, resolve, security, `OPTIONS`/trailing-slash/listing, conditional + range reply | Errors become error pages |
@@ -77,9 +78,9 @@ bin/server.rs → settings/ → server/ (mod.rs, opts.rs) → service.rs → han
 | 17 | Dynamic compression | — |
 | 18 | `Cache-Control` | — |
 | 19 | Security headers | — |
-| 20 | Custom headers (final precedence). Steps 1–8 return *early* responses; only `scope = "all"` rules reach them | — |
+| 20 | Custom headers (final precedence), matched by the request path and by the path of the file served. Steps 1–8 return *early* responses; only `scope = "all"` rules reach them | — |
 
-Around the pipeline: metrics (request count, inflight, duration, bytes; health probes excluded) and `access_logs::AccessLog`, which wraps the body and logs one line per request when the body is dropped, with the status and the request values the client sent (before rewrites).
+Around the pipeline: metrics (request count, inflight, duration, bytes; health probes excluded) and `logger::access::AccessLog`, which wraps the body and logs one line per request when the body is dropped, with the status and the request values the client sent (before rewrites). The default line names its fields after the OpenTelemetry semantic conventions (`http.request.method`, `url.path`, `http.response.status_code`, `client.address`, ...); the `error_page` warning uses the same names.
 
 ### Pipeline Rules
 
@@ -131,6 +132,7 @@ Validate in `settings/` or `server/opts.rs`; fail startup with `bail!`/`with_con
 | `--health` / `--metrics` / `--accept-markdown` / `--image-negotiation` / `--open` / `--maintenance-mode` | `false` |
 | `--log-remote-address` / `--log-x-real-ip` / `--log-forwarded-for` | `false`; proxy headers only from `--trusted-proxies` (default: none) |
 | `--access-log-format` | empty (structured fields) |
+| `--log-trace-context` | `false`; requires `--log-format json`; `traceparent` from any client |
 | `--threads-multiplier` / `--max-blocking-threads` | `1` / `512` (`2` / `20` on wasm) |
 | `--grace-period` / `--idle-timeout` / `--max-header-size` | `0` / `30` s (`0` disables) / `16384` bytes (431 when exceeded) |
 | `--page404` / `--page50x` / `--page-fallback` | `./404.html` / `./50x.html` / unset |

@@ -13,12 +13,25 @@ use std::path::Path;
 use crate::body::Body;
 use crate::error_page::build_html_response;
 use crate::exts::headers::Accept;
-use crate::{Error, exts::http::MethodExt, handler_opts::RequestHandlerOpts, helpers};
+use crate::fs::path::is_path_within_base;
+use crate::{
+    Error, Result, bail, exts::http::MethodExt, handler_opts::RequestHandlerOpts, helpers,
+};
 
-/// Initializes fallback page processing
-pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) {
+/// Initializes fallback page processing.
+///
+/// A missing page leaves the feature off. A page that resolves outside the
+/// root directory, after following `..` and symlinks, fails startup.
+pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) -> Result {
     let found = file_path.is_file();
     if found {
+        if !is_path_within_base(file_path, &handler_opts.root_dir) {
+            bail!(
+                "fallback page {} must be inside the root directory {}",
+                file_path.display(),
+                handler_opts.root_dir.display()
+            );
+        }
         handler_opts.page_fallback = helpers::read_text_default(file_path).into_bytes();
     } else {
         tracing::debug!("fallback page path not found or not a regular file");
@@ -29,6 +42,8 @@ pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) {
         found,
         file_path.display()
     );
+
+    Ok(())
 }
 
 /// Replace 404 Not Found by the configured fallback page
@@ -325,5 +340,38 @@ mod tests {
             fallback_status("/favicon.ico", Some("text/html;q=0, */*")),
             StatusCode::NOT_FOUND
         );
+    }
+
+    fn init_from(file_path: &str) -> crate::Result<RequestHandlerOpts> {
+        let mut opts = RequestHandlerOpts {
+            root_dir: PathBuf::from("tests/fixtures/public"),
+            ..Default::default()
+        };
+        super::init(&PathBuf::from(file_path), &mut opts)?;
+        Ok(opts)
+    }
+
+    #[test]
+    fn init_enables_a_page_inside_the_root() {
+        let opts = init_from("tests/fixtures/public/assets/index.html").unwrap();
+        assert!(!opts.page_fallback.is_empty());
+
+        // `..` is fine as long as the page still ends up inside the root
+        let opts = init_from("tests/fixtures/public/../public/assets/index.html").unwrap();
+        assert!(!opts.page_fallback.is_empty());
+    }
+
+    #[test]
+    fn init_leaves_a_missing_page_disabled() {
+        let opts = init_from("tests/fixtures/public/missing.html").unwrap();
+        assert!(opts.page_fallback.is_empty());
+    }
+
+    #[test]
+    fn init_rejects_a_page_outside_the_root() {
+        assert!(init_from("tests/fixtures/public/../markdown/article.html").is_err());
+        assert!(init_from("Cargo.toml").is_err());
+        // `readme.md` is a symlink inside the root that points out of it
+        assert!(init_from("tests/fixtures/public/readme.md").is_err());
     }
 }
