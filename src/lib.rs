@@ -164,6 +164,7 @@ pub(crate) mod markdown;
 pub mod mem_cache;
 #[cfg(feature = "metrics")]
 pub(crate) mod metrics;
+pub(crate) mod negotiation;
 pub(crate) mod redirects;
 pub(crate) mod response;
 pub(crate) mod rewrites;
