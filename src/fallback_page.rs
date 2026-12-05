@@ -11,6 +11,7 @@ use hyper::{Request, Response, StatusCode};
 use std::path::Path;
 
 use crate::body::Body;
+use crate::custom_headers;
 use crate::error_page::build_html_response;
 use crate::exts::headers::Accept;
 use crate::fs::path::is_path_within_base;
@@ -33,6 +34,8 @@ pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) -> R
             );
         }
         handler_opts.page_fallback = helpers::read_text_default(file_path).into_bytes();
+        handler_opts.page_fallback_uri_path =
+            uri_path_under_root(file_path, &handler_opts.root_dir);
     } else {
         tracing::debug!("fallback page path not found or not a regular file");
     }
@@ -44,6 +47,16 @@ pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) -> R
     );
 
     Ok(())
+}
+
+/// Returns the rule path of `file_path` under `root_dir`, like `/assets/index.html`.
+///
+/// Both are resolved first, as the root check resolves them. `None` if either can't be
+/// resolved, which leaves custom headers matching the request path only.
+fn uri_path_under_root(file_path: &Path, root_dir: &Path) -> Option<String> {
+    let file = file_path.canonicalize().ok()?;
+    let root = root_dir.canonicalize().ok()?;
+    custom_headers::rule_path_under(&file, &root)
 }
 
 /// Replace 404 Not Found by the configured fallback page
@@ -365,6 +378,28 @@ mod tests {
     fn init_leaves_a_missing_page_disabled() {
         let opts = init_from("tests/fixtures/public/missing.html").unwrap();
         assert!(opts.page_fallback.is_empty());
+    }
+
+    #[test]
+    fn init_keeps_the_page_path_under_the_root() {
+        let opts = init_from("tests/fixtures/public/assets/index.html").unwrap();
+        assert_eq!(
+            opts.page_fallback_uri_path.as_deref(),
+            Some("/assets/index.html")
+        );
+        let opts = init_from("tests/fixtures/public/../public/assets/index.html").unwrap();
+        assert_eq!(
+            opts.page_fallback_uri_path.as_deref(),
+            Some("/assets/index.html")
+        );
+        // In the spelling custom header sources are matched in
+        let opts = init_from("tests/fixtures/public/spécial-directöry.net/spécial file.txt~");
+        assert_eq!(
+            opts.unwrap().page_fallback_uri_path.as_deref(),
+            Some("/sp%C3%A9cial-direct%C3%B6ry.net/sp%C3%A9cial%20file.txt~")
+        );
+        let opts = init_from("tests/fixtures/public/missing.html").unwrap();
+        assert!(opts.page_fallback_uri_path.is_none());
     }
 
     #[test]
