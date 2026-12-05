@@ -40,8 +40,8 @@ bin/server.rs → settings/ → server/ (mod.rs, opts.rs) → service.rs → han
 | `conditional_headers.rs`, `etag.rs` | `If-*` preconditions (304/412), weak `ETag` |
 | `compression.rs`, `compression_static.rs` | On-the-fly encoding; pre-compressed `.br` `.gz` `.zst` selection |
 | `control_headers.rs`, `security_headers.rs`, `custom_headers.rs`, `text_charset.rs` | Post-processing header steps |
-| `health.rs`, `cors.rs`, `basic_auth.rs`, `metrics.rs`, `maintenance_mode.rs`, `redirects.rs`, `rewrites.rs`, `virtual_hosts.rs`, `markdown.rs`, `negotiation/image.rs` | Pre-processing steps |
-| `negotiation/` | `mod.rs::try_variant_uri()`: picks the first `file.ext.<suffix>` variant on disk from ranked suffixes, applies the hidden-file policy, rebuilds the URI; `image.rs` ranks AVIF/WebP from `Accept` |
+| `health.rs`, `cors.rs`, `basic_auth.rs`, `metrics.rs`, `maintenance_mode.rs`, `redirects.rs`, `rewrites.rs`, `virtual_hosts.rs`, `negotiation/markdown.rs`, `negotiation/image.rs` | Pre-processing steps |
+| `negotiation/` | `mod.rs`: `try_variant_uri()` picks the first candidate path on disk that lies under the root, applies the hidden-file policy and rebuilds the URI; `try_suffixed_variant_uri()` lists `file.ext.<suffix>` candidates from ranked suffixes. Each kind lists its candidates: `markdown.rs` (`.md`, `.html.md`, `index.html.md`), `image.rs` (AVIF/WebP ranked from `Accept`). A new kind (e.g. `Accept-Language`) goes in its own file and calls one of the two |
 | `url_rules/` | Shared by redirects and rewrites: `UrlRule` and `find()` (`mod.rs`), glob → regex (`glob.rs`), `host` matching (`host.rs`), placeholders and query forwarding (`destination.rs`). Sources match `fs::path::rule_path`, not the raw request path |
 | `error_page.rs`, `fallback_page.rs` | 404/50x pages, SPA fallback |
 | `exts/` | `http.rs` (`MethodExt`, `HTTP_SUPPORTED_METHODS`), `headers/` (`Accept-Encoding`, q-values, `ContentCoding`), `mime.rs` (compressible detection) |

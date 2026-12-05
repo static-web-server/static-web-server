@@ -158,7 +158,6 @@ pub(crate) mod health;
 #[cfg_attr(docsrs, doc(cfg(feature = "tls")))]
 pub mod https_redirect;
 pub mod maintenance_mode;
-pub(crate) mod markdown;
 #[cfg(feature = "mem-cache")]
 #[cfg_attr(docsrs, doc(cfg(feature = "mem-cache")))]
 pub mod mem_cache;

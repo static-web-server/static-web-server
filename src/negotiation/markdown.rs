@@ -5,34 +5,38 @@
 
 //! Markdown content negotiation module.
 //!
-//! This module handles content negotiation for markdown files when the client sends
-//! an Accept header that includes text/markdown.
+//! A `GET` or `HEAD` request that accepts `text/markdown` is served from the
+//! markdown variant of the requested path (`guide.md`, `guide.html.md` or
+//! `guide/index.html.md`), when there is one.
 
 use headers::HeaderMapExt;
 use hyper::{Request, Response, StatusCode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::body::Body;
 use crate::exts::http::{MethodExt, append_vary_accept};
-use crate::fs::path::{PathExt, sanitize_path};
-use crate::negotiation::uri_path_from;
+use crate::fs::meta::sibling_name;
+use crate::fs::path::sanitize_path;
 use crate::response::content_type_for;
-use crate::{
-    Error, exts::headers::Accept, fs::meta::try_markdown_variant, handler_opts::RequestHandlerOpts,
-};
+use crate::{Error, exts::headers::Accept, handler_opts::RequestHandlerOpts};
+
+use super::try_variant_uri;
+
+/// Suffixes of the markdown variants stored beside the requested path, in
+/// lookup order.
+const SIBLING_SUFFIXES: [&str; 2] = [".md", ".html.md"];
+
+/// Name of the markdown variant stored in the directory at the requested path.
+const INDEX_VARIANT: &str = "index.html.md";
 
 /// Pre-process a request to check if a markdown variant URI should be used.
 ///
-/// The URI path is sanitized with the same `sanitize_path` used by the
-/// static-files handler before any filesystem access, and the root has no
-/// `.md` sibling to look up, so the `metadata()` probes issued by
-/// `try_markdown_variant` can never reach outside `base_path`. On any
-/// failure the function returns `None` and the request falls through to the
-/// static-files handler (fail closed, 404).
+/// Returns the URI path of the variant to serve instead, as described in
+/// [`try_variant_uri`]. `None` keeps the requested URI path, so the request
+/// falls through to the static-files handler (fail closed, 404).
 ///
-/// Symlink policy is intentionally *not* enforced here: the rewritten URI is
-/// re-sanitized and passed through containment, symlink and hidden-file
-/// checks in `static_files::handle`, which is the authoritative gate.
+/// The URI path is sanitized with the same `sanitize_path` used by the
+/// static-files handler before any filesystem access.
 pub(crate) fn pre_process<T>(
     req: &Request<T>,
     base_path: &Path,
@@ -57,33 +61,25 @@ pub(crate) fn pre_process<T>(
     // touching the filesystem.
     let file_path = sanitize_path(base_path, uri_path).ok()?;
 
-    // `sanitize_path` only pushes `Normal` components onto `base_path`,
-    // so this prefix strip cannot fail in practice.
-    let relative = file_path.strip_prefix(base_path).ok()?;
+    try_variant_uri(base_path, include_hidden, candidates(&file_path, base_path))
+}
 
-    // Hidden-file policy check
-    if !include_hidden && relative.is_hidden() {
-        tracing::debug!("markdown: skipping hidden path {:?}", relative);
-        return None;
-    }
-
-    let md_path = try_markdown_variant(&file_path, base_path)?;
-    let relative_md = md_path.strip_prefix(base_path).ok()?;
-
-    // 8.3 short-name aliases such as `GIT~1` are checked on the variant found:
-    // the requested path may have no entry of its own (`/guide~v2` for
-    // `guide~v2.md`). A failed check counts as an alias.
-    if !include_hidden
-        && relative_md
-            .contains_short_name_alias(base_path)
-            .unwrap_or(true)
-    {
-        tracing::debug!("markdown: skipping short-name alias {:?}", relative_md);
-        return None;
-    }
-    tracing::debug!("markdown: found variant {:?}", md_path);
-
-    uri_path_from(relative_md)
+/// Returns the markdown variants of `file_path`, in lookup order: `guide.md`,
+/// `guide.html.md` and `guide/index.html.md` for `guide`.
+///
+/// Only `index.html.md` for the root `base_path`: a file beside the root is
+/// not looked up.
+fn candidates<'a>(file_path: &'a Path, base_path: &Path) -> impl Iterator<Item = PathBuf> + 'a {
+    let siblings = sibling_name(file_path, base_path)
+        .into_iter()
+        .flat_map(move |name| {
+            SIBLING_SUFFIXES.into_iter().map(move |suffix| {
+                let mut variant_name = name.to_os_string();
+                variant_name.push(suffix);
+                file_path.with_file_name(variant_name)
+            })
+        });
+    siblings.chain(std::iter::once_with(move || file_path.join(INDEX_VARIANT)))
 }
 
 /// Post-process the response to set the correct Content-Type for markdown files.
@@ -233,6 +229,55 @@ mod tests {
             .header("Accept", "text/markdown")
             .body(())
             .unwrap()
+    }
+
+    /// A root named `site` that has a directory `docs` and the variants `docs.md`
+    /// and `index.html.md`, next to files named after the root itself.
+    fn site_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("site");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for name in ["docs.md", "index.html.md"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        for name in ["site.md", "site.html.md"] {
+            std::fs::write(root.with_file_name(name), name).unwrap();
+        }
+        (dir, root)
+    }
+
+    #[test]
+    fn candidates_in_lookup_order() {
+        let (_dir, root) = site_root();
+        let file_path = root.join("docs");
+        assert_eq!(
+            candidates(&file_path, &root).collect::<Vec<_>>(),
+            [
+                root.join("docs.md"),
+                root.join("docs.html.md"),
+                root.join("docs/index.html.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_variant_is_not_tried_beside_the_root() {
+        let (_dir, root) = site_root();
+        assert_eq!(
+            candidates(&root, &root).collect::<Vec<_>>(),
+            [root.join("index.html.md")]
+        );
+
+        let req = markdown_request("/");
+        let result = pre_process(&req, &root, "/", false);
+        assert_eq!(result.as_deref(), Some("/index.html.md"));
+        let req = markdown_request("/docs");
+        let result = pre_process(&req, &root, "/docs", false);
+        assert_eq!(result.as_deref(), Some("/docs.md"));
+
+        std::fs::remove_file(root.join("index.html.md")).unwrap();
+        let req = markdown_request("/");
+        assert_eq!(pre_process(&req, &root, "/", false), None);
     }
 
     #[test]
