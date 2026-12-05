@@ -19,8 +19,8 @@
 //! that escapes the base is rejected first, but *before* file open so we never
 //! read hidden files. The dotfile test is string-only. The alias test lists the
 //! parent directory of each path component containing `~`, for the file served,
-//! again for a pre-compressed variant, and once more during markdown
-//! negotiation; its cost grows with the size of that directory.
+//! again for a pre-compressed variant, and once more for a negotiated
+//! variant (`negotiation`); its cost grows with the size of that directory.
 
 use hyper::StatusCode;
 use std::cell::RefCell;
