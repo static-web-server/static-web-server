@@ -1,0 +1,17 @@
+[general]
+root = "tests/fixtures/images"
+image-negotiation = true
+
+[advanced]
+
+[[advanced.headers]]
+source = "**/*.jpg"
+headers = { X-Jpeg = "1" }
+
+[[advanced.headers]]
+source = "**/*.avif"
+headers = { X-Avif = "1" }
+
+[[advanced.headers]]
+source = "**/*.webp"
+headers = { X-Webp = "1" }
