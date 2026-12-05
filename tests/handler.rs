@@ -159,8 +159,10 @@ pub mod tests {
     async fn metrics_requires_basic_auth_when_enabled() {
         let opts = fixture_settings("toml/handler.toml");
         let mut req_handler_opts = fixture_req_handler_opts(opts.general, opts.advanced);
-        req_handler_opts.basic_auth =
-            "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".into();
+        req_handler_opts.basic_auth = std::collections::HashMap::from([(
+            "jq".to_owned(),
+            "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".to_owned(),
+        )]);
         req_handler_opts.metrics_enabled = true;
         let req_handler = fixture_req_handler(req_handler_opts);
         let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
@@ -185,8 +187,10 @@ pub mod tests {
     async fn metrics_allows_valid_basic_auth_when_enabled() {
         let opts = fixture_settings("toml/handler.toml");
         let mut req_handler_opts = fixture_req_handler_opts(opts.general, opts.advanced);
-        req_handler_opts.basic_auth =
-            "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".into();
+        req_handler_opts.basic_auth = std::collections::HashMap::from([(
+            "jq".to_owned(),
+            "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".to_owned(),
+        )]);
         req_handler_opts.metrics_enabled = true;
         let req_handler = fixture_req_handler(req_handler_opts);
         let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
@@ -313,8 +317,10 @@ pub mod tests {
             ..Default::default()
         };
         let mut req_handler_opts = fixture_req_handler_opts(opts.general, Some(advanced));
-        req_handler_opts.basic_auth =
-            "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".into();
+        req_handler_opts.basic_auth = std::collections::HashMap::from([(
+            "jq".to_owned(),
+            "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".to_owned(),
+        )]);
         req_handler_opts.cors = cors::new("*", "", "");
         cache::init(&mut req_handler_opts).unwrap();
         let req_handler = fixture_req_handler(req_handler_opts);

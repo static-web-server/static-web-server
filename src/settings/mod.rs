@@ -203,6 +203,8 @@ impl Settings {
 
         #[cfg(feature = "basic-auth")]
         let mut basic_auth = opts.basic_auth;
+        #[cfg(feature = "basic-auth")]
+        let mut basic_auth_file = opts.basic_auth_file;
 
         let mut fd = opts.fd;
         #[cfg(unix)]
@@ -394,6 +396,10 @@ impl Settings {
                 #[cfg(feature = "basic-auth")]
                 if let Some(ref v) = general.basic_auth {
                     v.clone_into(&mut basic_auth)
+                }
+                #[cfg(feature = "basic-auth")]
+                if let Some(v) = general.basic_auth_file {
+                    basic_auth_file = Some(v);
                 }
                 if let Some(v) = general.fd {
                     fd = Some(v)
@@ -721,6 +727,8 @@ impl Settings {
                 directory_listing_download,
                 #[cfg(feature = "basic-auth")]
                 basic_auth,
+                #[cfg(feature = "basic-auth")]
+                basic_auth_file,
                 fd,
                 #[cfg(unix)]
                 unix_socket,

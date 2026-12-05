@@ -557,9 +557,14 @@ pub struct General {
     pub etag: bool,
 
     #[cfg(feature = "basic-auth")]
-    /// It provides The "Basic" HTTP Authentication scheme using credentials as "user-id:password" pairs. Password must be encoded using the "BCrypt" password-hashing function.
+    /// It provides The "Basic" HTTP Authentication scheme using credentials as comma-separated "user-id:password" pairs. A repeated user-id is rejected. Passwords must be encoded using the "BCrypt" password-hashing function.
     #[arg(long, default_value = "", env = "SERVER_BASIC_AUTH")]
     pub basic_auth: String,
+
+    #[cfg(feature = "basic-auth")]
+    /// Path to an htpasswd-style file of "user-id:password" lines with "BCrypt" hashed passwords. Blank lines and lines starting with "#" are ignored. Users given by `--basic-auth` override file users of the same user-id.
+    #[arg(long, env = "SERVER_BASIC_AUTH_FILE")]
+    pub basic_auth_file: Option<PathBuf>,
 
     #[arg(long, short = 'q', default_value = "0", env = "SERVER_GRACE_PERIOD")]
     /// Defines a grace period in seconds after a `SIGTERM` signal is caught which will delay the server before to shut it down gracefully. The maximum value is 255 seconds.

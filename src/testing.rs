@@ -65,6 +65,16 @@ pub mod fixtures {
             general.root.canonicalize().unwrap_or(general.root)
         };
 
+        #[cfg(feature = "basic-auth")]
+        let mut basic_auth_opts = RequestHandlerOpts::default();
+        #[cfg(feature = "basic-auth")]
+        crate::basic_auth::init(
+            &general.basic_auth,
+            general.basic_auth_file.as_deref(),
+            &mut basic_auth_opts,
+        )
+        .unwrap();
+
         RequestHandlerOpts {
             root_dir,
             compression,
@@ -100,7 +110,7 @@ pub mod fixtures {
             #[cfg(feature = "fallback-page")]
             page_fallback: vec![],
             #[cfg(feature = "basic-auth")]
-            basic_auth: general.basic_auth,
+            basic_auth: basic_auth_opts.basic_auth,
             access_log_format: (!general.access_log_format.is_empty()).then(|| {
                 crate::logger::AccessLogFormat::parse(&general.access_log_format).unwrap()
             }),

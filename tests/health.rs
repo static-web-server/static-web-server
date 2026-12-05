@@ -89,8 +89,10 @@ pub mod tests {
         for path in PROBES {
             let res = request(Method::GET, path, |opts| {
                 opts.health = true;
-                opts.basic_auth =
-                    "jq:$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".into();
+                opts.basic_auth = std::collections::HashMap::from([(
+                    "jq".to_owned(),
+                    "$2y$05$32zazJ1yzhlDHnt26L3MFOgY0HVqPmDUvG0KUx6cjf9RDiUGp/M9q".to_owned(),
+                )]);
             })
             .await;
             assert_eq!(res.status(), StatusCode::OK, "{path}");
