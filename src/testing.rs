@@ -100,7 +100,7 @@ pub mod fixtures {
             #[cfg(feature = "fallback-page")]
             page_fallback: vec![],
             #[cfg(feature = "fallback-page")]
-            page_fallback_uri_path: String::new(),
+            page_fallback_uri_path: None,
             #[cfg(feature = "basic-auth")]
             basic_auth: general.basic_auth,
             access_log_format: (!general.access_log_format.is_empty()).then(|| {

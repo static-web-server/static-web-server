@@ -51,18 +51,12 @@ pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) -> R
 
 /// Returns the rule path of `file_path` under `root_dir`, like `/assets/index.html`.
 ///
-/// Both are resolved first, as the root check resolves them. Empty if either can't be
+/// Both are resolved first, as the root check resolves them. `None` if either can't be
 /// resolved, which leaves custom headers matching the request path only.
-fn uri_path_under_root(file_path: &Path, root_dir: &Path) -> String {
-    let (Ok(file), Ok(root)) = (file_path.canonicalize(), root_dir.canonicalize()) else {
-        return String::new();
-    };
-    custom_headers::rule_path_under(&file, &root).unwrap_or_default()
-}
-
-/// Returns the path custom headers match the fallback page by, like `/index.html`.
-pub(crate) fn served_path(opts: &RequestHandlerOpts) -> Option<String> {
-    (!opts.page_fallback_uri_path.is_empty()).then(|| opts.page_fallback_uri_path.clone())
+fn uri_path_under_root(file_path: &Path, root_dir: &Path) -> Option<String> {
+    let file = file_path.canonicalize().ok()?;
+    let root = root_dir.canonicalize().ok()?;
+    custom_headers::rule_path_under(&file, &root)
 }
 
 /// Replace 404 Not Found by the configured fallback page
@@ -389,17 +383,23 @@ mod tests {
     #[test]
     fn init_keeps_the_page_path_under_the_root() {
         let opts = init_from("tests/fixtures/public/assets/index.html").unwrap();
-        assert_eq!(opts.page_fallback_uri_path, "/assets/index.html");
+        assert_eq!(
+            opts.page_fallback_uri_path.as_deref(),
+            Some("/assets/index.html")
+        );
         let opts = init_from("tests/fixtures/public/../public/assets/index.html").unwrap();
-        assert_eq!(opts.page_fallback_uri_path, "/assets/index.html");
+        assert_eq!(
+            opts.page_fallback_uri_path.as_deref(),
+            Some("/assets/index.html")
+        );
         // In the spelling custom header sources are matched in
         let opts = init_from("tests/fixtures/public/spécial-directöry.net/spécial file.txt~");
         assert_eq!(
-            opts.unwrap().page_fallback_uri_path,
-            "/sp%C3%A9cial-direct%C3%B6ry.net/sp%C3%A9cial%20file.txt~"
+            opts.unwrap().page_fallback_uri_path.as_deref(),
+            Some("/sp%C3%A9cial-direct%C3%B6ry.net/sp%C3%A9cial%20file.txt~")
         );
         let opts = init_from("tests/fixtures/public/missing.html").unwrap();
-        assert!(opts.page_fallback_uri_path.is_empty());
+        assert!(opts.page_fallback_uri_path.is_none());
     }
 
     #[test]

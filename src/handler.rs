@@ -244,7 +244,7 @@ impl RequestHandler {
                 // The fallback page serves its own path under the root
                 #[cfg(feature = "fallback-page")]
                 let served_path = if fallback_page::can_serve(&self.opts, req, resp.status()) {
-                    fallback_page::served_path(&self.opts)
+                    self.opts.page_fallback_uri_path.clone()
                 } else {
                     served_path
                 };
