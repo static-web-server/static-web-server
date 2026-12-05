@@ -109,7 +109,7 @@ Keep the testable logic in a plain function (`append_headers(resp, hsts)`, `auto
 
 - Root canonicalized once in `server/opts.rs` (unless `--use-relative-root`); virtual-host roots in `settings/`. Never canonicalize the base per request
 - Request paths: `fs::path::sanitize_path()` then `static_files::security::enforce()`. Read `security/SKILL.md` before touching either
-- `fs/meta.rs` (`try_metadata`, `try_file_open`, `try_metadata_with_html_suffix`, `try_markdown_variant`) maps metadata or open failures to `StatusCode::NOT_FOUND` and logs at `debug`/`trace`
+- `fs/meta.rs` (`try_metadata`, `try_file_open`, `try_metadata_with_html_suffix`) maps metadata or open failures to `StatusCode::NOT_FOUND` and logs at `debug`/`trace`
 - Prefer `&Path` over `&PathBuf`, `impl AsRef<Path>` for new public APIs
 
 ## Code Style

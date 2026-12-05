@@ -68,7 +68,7 @@ Rules: pre-processing steps return early when they handle the request. Post-proc
 | `handler_opts.rs` | `RequestHandlerOpts`, shared by the handler and feature modules (re-exported from `handler`) |
 | `static_files/` | `handle()` entry; `resolve.rs`, `security.rs`, `listing.rs`, `reply.rs` |
 | `conditional_headers.rs`, `etag.rs` | `If-*` preconditions (304/412), weak `ETag` |
-| `negotiation/` | Variant lookup for content negotiation (`file.ext.<suffix>`); `image.rs` picks AVIF/WebP from `Accept` |
+| `negotiation/` | Content negotiation between variants of a file: `mod.rs` shared variant lookup, `markdown.rs` serves `.md` variants for `Accept: text/markdown`, `image.rs` picks AVIF/WebP from `Accept` |
 | `compression.rs` | On-the-fly gzip/deflate/brotli/zstd |
 | `compression_static.rs` | Serve pre-compressed `.br`/`.gz`/`.zst` files |
 | `security_headers.rs` | HSTS, CSP, X-Frame-Options, etc. |

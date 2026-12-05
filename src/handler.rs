@@ -38,7 +38,7 @@ use crate::{
     health,
     logger::{access, trace_context},
     maintenance_mode,
-    negotiation::image as image_negotiation,
+    negotiation::{image as image_negotiation, markdown as markdown_negotiation},
     redirects, rewrites, security_headers,
     static_files::{self, HandleOpts},
     text_charset, virtual_hosts,
@@ -172,7 +172,7 @@ impl RequestHandler {
 
                 // Check for markdown content negotiation (only if enabled)
                 let uri_path_md = if self.opts.accept_markdown {
-                    crate::markdown::pre_process(
+                    markdown_negotiation::pre_process(
                         req,
                         base_path,
                         req.uri().path(),
@@ -272,7 +272,7 @@ impl RequestHandler {
                 let resp = cors::post_process(self.opts.cors.as_ref(), req, resp)?;
 
                 // Add `Vary: Accept` and set Content-Type for markdown files
-                let resp = crate::markdown::post_process(
+                let resp = markdown_negotiation::post_process(
                     uri_path_md.is_some(),
                     is_dir_listing,
                     file_path.as_deref(),

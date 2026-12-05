@@ -20,7 +20,7 @@ use crate::exts::headers::Accept;
 use crate::exts::http::{MethodExt, append_vary_accept};
 use crate::handler_opts::RequestHandlerOpts;
 
-use super::try_variant_uri;
+use super::try_suffixed_variant_uri;
 
 /// File extensions and media types of the images that can have variants.
 const SOURCE_TYPES: [(&str, &str); 4] = [
@@ -43,7 +43,7 @@ pub fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
 /// Pre-process a request to check if an image variant should be served.
 ///
 /// Returns the URI path of the variant to serve instead, as described in
-/// [`try_variant_uri`]. `None` keeps the requested URI path.
+/// [`try_suffixed_variant_uri`]. `None` keeps the requested URI path.
 ///
 /// Only a literal image extension at the end of the URI path is matched, not
 /// a percent-encoded one.
@@ -63,7 +63,7 @@ pub(crate) fn pre_process<T>(
     let mut variants = ranked_variants(&accept, source_type).peekable();
     variants.peek()?;
 
-    try_variant_uri(base_path, uri_path, include_hidden, variants)
+    try_suffixed_variant_uri(base_path, uri_path, include_hidden, variants)
 }
 
 /// Post-process the response to add `Vary: Accept` to image responses.
