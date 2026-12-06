@@ -9,7 +9,8 @@
 //! the path of the file the response serves, both in the spelling of
 //! `fs::path::rule_path`. So the headers written for a file reach every request that is
 //! answered with it: `/dir/` for `/dir/index.html`, `/page` for `/page.html`, or any
-//! other spelling of its path.
+//! other spelling of its path. The fallback page is matched by its path under the root,
+//! like `/index.html`, for every request it answers.
 
 use hyper::{Request, Response, StatusCode};
 use percent_encoding::percent_encode;
@@ -43,7 +44,14 @@ pub(crate) fn served_path(
     if resp.status() == StatusCode::PERMANENT_REDIRECT {
         return None;
     }
-    let tail = file_path?.strip_prefix(base_path).ok()?;
+    rule_path_under(file_path?, base_path)
+}
+
+/// Returns the rule path of `file_path` under `base_path`, like `/dir/index.html`.
+///
+/// `None` when `file_path` is not under `base_path`, or is `base_path` itself.
+pub(crate) fn rule_path_under(file_path: &Path, base_path: &Path) -> Option<String> {
+    let tail = file_path.strip_prefix(base_path).ok()?;
     let mut path = String::new();
     for segment in tail {
         path.push('/');

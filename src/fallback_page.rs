@@ -8,9 +8,10 @@
 
 use headers::HeaderMapExt;
 use hyper::{Request, Response, StatusCode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::body::Body;
+use crate::custom_headers;
 use crate::error_page::build_html_response;
 use crate::exts::headers::Accept;
 use crate::fs::path::is_path_within_base;
@@ -33,6 +34,8 @@ pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) -> R
             );
         }
         handler_opts.page_fallback = helpers::read_text_default(file_path).into_bytes();
+        handler_opts.page_fallback_uri_path =
+            uri_path_under_root(file_path, &handler_opts.root_dir);
     } else {
         tracing::debug!("fallback page path not found or not a regular file");
     }
@@ -44,6 +47,26 @@ pub(crate) fn init(file_path: &Path, handler_opts: &mut RequestHandlerOpts) -> R
     );
 
     Ok(())
+}
+
+/// Returns the rule path of `file_path` under `root_dir`, like `/assets/index.html`.
+///
+/// The page keeps its own name, as a request for it does: only its directory is resolved,
+/// so a symlinked page is matched by the name it is configured with. A page that is under
+/// the root only once resolved is matched by its resolved path. `None` if neither can be
+/// resolved, which leaves custom headers matching the request path only.
+fn uri_path_under_root(file_path: &Path, root_dir: &Path) -> Option<String> {
+    let root = root_dir.canonicalize().ok()?;
+    named_path(file_path)
+        .and_then(|file| custom_headers::rule_path_under(&file, &root))
+        .or_else(|| custom_headers::rule_path_under(&file_path.canonicalize().ok()?, &root))
+}
+
+/// Returns `file_path` with its directory resolved and its file name as written.
+fn named_path(file_path: &Path) -> Option<PathBuf> {
+    let dir = file_path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let dir = dir.unwrap_or(Path::new(".")).canonicalize().ok()?;
+    Some(dir.join(file_path.file_name()?))
 }
 
 /// Replace 404 Not Found by the configured fallback page
@@ -365,6 +388,65 @@ mod tests {
     fn init_leaves_a_missing_page_disabled() {
         let opts = init_from("tests/fixtures/public/missing.html").unwrap();
         assert!(opts.page_fallback.is_empty());
+    }
+
+    #[test]
+    fn init_keeps_the_page_path_under_the_root() {
+        let opts = init_from("tests/fixtures/public/assets/index.html").unwrap();
+        assert_eq!(
+            opts.page_fallback_uri_path.as_deref(),
+            Some("/assets/index.html")
+        );
+        let opts = init_from("tests/fixtures/public/../public/assets/index.html").unwrap();
+        assert_eq!(
+            opts.page_fallback_uri_path.as_deref(),
+            Some("/assets/index.html")
+        );
+        // In the spelling custom header sources are matched in
+        let opts = init_from("tests/fixtures/public/spécial-directöry.net/spécial file.txt~");
+        assert_eq!(
+            opts.unwrap().page_fallback_uri_path.as_deref(),
+            Some("/sp%C3%A9cial-direct%C3%B6ry.net/sp%C3%A9cial%20file.txt~")
+        );
+        let opts = init_from("tests/fixtures/public/missing.html").unwrap();
+        assert!(opts.page_fallback_uri_path.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_keeps_the_name_of_a_symlinked_page() {
+        use std::os::unix::fs::symlink;
+
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        std::fs::create_dir_all(root.join("releases")).unwrap();
+        std::fs::write(root.join("releases/app.html"), "page").unwrap();
+        symlink("releases/app.html", root.join("index.html")).unwrap();
+        symlink(
+            root.join("releases/app.html"),
+            base.path().join("link.html"),
+        )
+        .unwrap();
+
+        let uri_path = |file_path: PathBuf| {
+            let mut opts = RequestHandlerOpts {
+                root_dir: root.clone(),
+                ..Default::default()
+            };
+            super::init(&file_path, &mut opts).unwrap();
+            opts.page_fallback_uri_path
+        };
+
+        // By the link, as a request for `/index.html` is, not by its target
+        assert_eq!(
+            uri_path(root.join("index.html")).as_deref(),
+            Some("/index.html")
+        );
+        // A link outside the root has no path under it, so by its target
+        assert_eq!(
+            uri_path(base.path().join("link.html")).as_deref(),
+            Some("/releases/app.html")
+        );
     }
 
     #[test]
