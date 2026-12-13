@@ -12,7 +12,7 @@ use hyper::{Body, Request, Response, StatusCode, Uri, header::HOST};
 use crate::{
     Error,
     handler::RequestHandlerOpts,
-    redirects::{MAX_URI_LEN_FOR_REGEX, handle_error, replace_placeholders},
+    redirects::{MAX_URI_LEN_FOR_REGEX, handle_error, replace_placeholders, uri_too_long},
     settings::{Rewrites, file::RedirectsKind},
 };
 
@@ -24,12 +24,7 @@ pub(crate) fn pre_process<T>(
     let rewrites = opts.advanced_opts.as_ref()?.rewrites.as_deref()?;
     let uri_path = req.uri().path();
     if uri_path.len() > MAX_URI_LEN_FOR_REGEX {
-        tracing::debug!(
-            "rewrites: skipping match, uri path length {} exceeds cap {}",
-            uri_path.len(),
-            MAX_URI_LEN_FOR_REGEX
-        );
-        return None;
+        return Some(uri_too_long(opts, req));
     }
 
     let matched = rewrite_uri_path(uri_path, Some(rewrites))?;

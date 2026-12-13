@@ -1,0 +1,10 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.redirects]]
+source = "/assets/**"
+destination = "/login"
+kind = 302

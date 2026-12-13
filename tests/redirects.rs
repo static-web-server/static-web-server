@@ -406,4 +406,39 @@ pub mod tests {
             }
         };
     }
+
+    /// `/assets/` padded with `./` and `/` segments up to `len` bytes, ending in `main.js`.
+    fn padded_main_js(len: usize) -> String {
+        let fixed = "/assets/".len() + "main.js".len();
+        let pad = len - fixed;
+        format!(
+            "/assets/{}{}main.js",
+            "./".repeat(pad / 2),
+            "/".repeat(pad % 2)
+        )
+    }
+
+    #[tokio::test]
+    async fn redirects_path_over_limit_is_rejected() {
+        let opts = fixture_settings("toml/redirects_path_limit.toml");
+        let req_handler =
+            fixture_req_handler(fixture_req_handler_opts(opts.general, opts.advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        let mut req = Request::default();
+        *req.uri_mut() = padded_main_js(8192).parse().unwrap();
+        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+        assert_eq!(res.status(), 302, "a path at the limit is still matched");
+        assert_eq!(res.headers()["location"], "/login");
+
+        let mut req = Request::default();
+        *req.uri_mut() = padded_main_js(8193).parse().unwrap();
+        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+        assert_eq!(
+            res.status(),
+            414,
+            "a path over the limit must not be served without the rules"
+        );
+        assert!(res.headers().get("location").is_none());
+    }
 }

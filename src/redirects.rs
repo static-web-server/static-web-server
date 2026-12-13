@@ -14,7 +14,8 @@
 //!
 //! - Per-request work is still proportional to `pattern_size * uri_len`.
 //!   To bound it, requests with URI paths longer than the internal matching cap
-//!   are skipped (no regex evaluation, no redirect).
+//!   are rejected with `414 URI Too Long` when rules are configured.
+//!   Skipping them instead would serve the request without its rules.
 //! - Operators should treat redirect patterns as trusted configuration
 //!   and avoid loading them from untrusted sources.
 
@@ -25,7 +26,7 @@ use regex_lite::Regex;
 use crate::{Error, error_page, handler::RequestHandlerOpts, settings::Redirects};
 
 /// Maximum URI length (bytes) that will be fed to the redirect regex
-/// engine. Requests above this size skip redirect matching entirely.
+/// engine. Requests above this size are rejected with `414 URI Too Long`.
 ///
 /// 8 KiB matches the common HTTP-server URI cap and is more than the
 /// largest realistic redirect source while still bounding per-request
@@ -44,12 +45,7 @@ pub(crate) fn pre_process<T>(
     // Refuse to run any regex against unreasonably long URIs.
     // See module-level docs.
     if uri_path.len() > MAX_URI_LEN_FOR_REGEX {
-        tracing::debug!(
-            "redirects: skipping match, uri path length {} exceeds cap {}",
-            uri_path.len(),
-            MAX_URI_LEN_FOR_REGEX
-        );
-        return None;
+        return Some(uri_too_long(opts, req));
     }
     let host = req
         .headers()
@@ -124,6 +120,27 @@ pub(crate) fn replace_placeholders(
         }
         Err(err) => Err(Error::new(err).context("failed replacing captures")),
     }
+}
+
+/// Rejects a request whose path is too long to match against the rules with
+/// `414 URI Too Long`. Letting it through would serve it without its rules.
+#[cold]
+pub(crate) fn uri_too_long<T>(
+    opts: &RequestHandlerOpts,
+    req: &Request<T>,
+) -> Result<Response<Body>, Error> {
+    tracing::debug!(
+        "url rules: uri path length {} exceeds cap {}, rejecting",
+        req.uri().path().len(),
+        MAX_URI_LEN_FOR_REGEX
+    );
+    error_page::error_response(
+        req.uri(),
+        req.method(),
+        &StatusCode::URI_TOO_LONG,
+        &opts.page404,
+        &opts.page50x,
+    )
 }
 
 /// Logs error and produces an Internal Server Error response.
