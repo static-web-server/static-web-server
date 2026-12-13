@@ -1,0 +1,41 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.redirects]]
+source = "/blog/{*}"
+destination = "/$1"
+kind = 301
+
+[[advanced.redirects]]
+source = "/docs/{**}"
+destination = "/$1"
+kind = 301
+
+[[advanced.redirects]]
+source = "/abs/{**}"
+destination = "https://www.example.com/$1"
+kind = 301
+
+# Placeholders ahead of the path
+[[advanced.redirects]]
+source = "/old{**}"
+destination = "https://new.example.com$1"
+kind = 301
+
+[[advanced.redirects]]
+source = "/go/{**}"
+destination = "$1"
+kind = 301
+
+[[advanced.redirects]]
+source = "/out{**}"
+destination = "$1"
+kind = 301
+
+[[advanced.redirects]]
+source = "/t/{*}"
+destination = "https://$1.example.com/"
+kind = 301

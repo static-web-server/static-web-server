@@ -12,7 +12,10 @@ use hyper::{Body, Request, Response, StatusCode, Uri, header::HOST};
 use crate::{
     Error,
     handler::RequestHandlerOpts,
-    redirects::{MAX_URI_LEN_FOR_REGEX, handle_error, replace_placeholders, uri_too_long},
+    redirects::{
+        MAX_URI_LEN_FOR_REGEX, handle_destination_error, handle_error, replace_placeholders,
+        uri_too_long,
+    },
     settings::{Rewrites, file::RedirectsKind},
 };
 
@@ -35,7 +38,7 @@ pub(crate) fn pre_process<T>(
         &matched.replacer,
     ) {
         Ok(dest) => dest,
-        Err(err) => return handle_error(err, opts, req),
+        Err(err) => return handle_destination_error(err, opts, req),
     };
 
     if let Some(redirect_type) = &matched.redirect {

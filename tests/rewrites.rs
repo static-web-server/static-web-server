@@ -269,4 +269,60 @@ pub mod tests {
         let body = hyper::body::to_bytes(res.body_mut()).await.unwrap();
         assert!(!String::from_utf8_lossy(&body).contains("Static Web Server running"));
     }
+
+    async fn location(fixture: &str, uri: &str) -> (u16, String) {
+        let opts = fixture_settings(fixture);
+        let req_handler =
+            fixture_req_handler(fixture_req_handler_opts(opts.general, opts.advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+        let mut req = Request::default();
+        *req.uri_mut() = uri.parse().unwrap();
+        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+        let loc = res
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (res.status().as_u16(), loc)
+    }
+
+    #[tokio::test]
+    async fn rewrites_redirect_placeholder_cannot_name_another_host() {
+        let toml = "toml/rewrites_network_path.toml";
+        for (uri, expected) in [
+            ("/blog/post", "/post"),
+            ("/blog//evil.example/x", "/evil.example/x"),
+        ] {
+            assert_eq!(
+                location(toml, uri).await,
+                (301, expected.to_owned()),
+                "{uri}"
+            );
+        }
+        // How the `\` is spelled in `Location` is not checked, only that the redirect
+        // stays a path on the same host
+        let (status, loc) = location(toml, "/blog/\\evil.example").await;
+        assert_eq!(status, 301);
+        assert!(
+            loc.starts_with('/') && !loc[1..].starts_with(['/', '\\']),
+            "{loc}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rewrites_redirect_capture_ahead_of_the_path_keeps_the_host() {
+        let toml = "toml/rewrites_network_path.toml";
+        for (uri, expected) in [
+            ("/old/x", (301, "https://new.example.com/x")),
+            (
+                "/old@evil.example",
+                (301, "https://new.example.com/@evil.example"),
+            ),
+            ("/t/eu", (302, "https://eu.example.com/")),
+            ("/t/evil.example\\", (400, "")),
+        ] {
+            let (status, loc) = location(toml, uri).await;
+            assert_eq!((status, loc.as_str()), expected, "{uri}");
+        }
+    }
 }

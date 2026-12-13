@@ -1,0 +1,21 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.rewrites]]
+source = "/blog/{**}"
+destination = "/$1"
+redirect = 301
+
+# Placeholders ahead of the path
+[[advanced.rewrites]]
+source = "/old{**}"
+destination = "https://new.example.com$1"
+redirect = 301
+
+[[advanced.rewrites]]
+source = "/t/{*}"
+destination = "https://$1.example.com/"
+redirect = 302

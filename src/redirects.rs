@@ -64,7 +64,7 @@ pub(crate) fn pre_process<T>(
         &matched.replacer,
     ) {
         Ok(dest) => dest,
-        Err(err) => return handle_error(err, opts, req),
+        Err(err) => return handle_destination_error(err, opts, req),
     };
     if let Some(query) = uri.query() {
         if !dest.ends_with('?') && !dest.ends_with('&') {
@@ -92,7 +92,32 @@ pub(crate) fn pre_process<T>(
     }
 }
 
+/// A capture that would change the scheme or the host of a destination.
+#[derive(Debug)]
+pub(crate) struct UnsafeCapture;
+
+impl std::fmt::Display for UnsafeCapture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a capture would change the scheme or host of the destination")
+    }
+}
+
+impl std::error::Error for UnsafeCapture {}
+
 /// Replaces placeholders in the destination URI by matching capture groups from the original URI.
+///
+/// A capture can't change where a destination points to:
+///
+/// - Unless `dest_uri` itself starts with `//`, the `/` and `\` that captures put at its
+///   start are collapsed into one `/`.
+/// - A capture ahead of the path of `dest_uri` (see [`path_start`]) is path when it comes
+///   right after the authority, as in `https://example.com$1`: a `/` is added in front of
+///   it unless it starts with one. Anywhere else ahead of the path it may only hold
+///   letters, digits, `-`, `.`, `_` and `~`, and one that would start a relative
+///   reference may not hold a `:` in its first segment, which would read as a scheme.
+///
+/// Fails with [`UnsafeCapture`] for a capture that breaks the last rule, and when `regex`
+/// does not match `orig_uri`.
 pub(crate) fn replace_placeholders(
     orig_uri: &str,
     regex: &Regex,
@@ -113,13 +138,161 @@ pub(crate) fn replace_placeholders(
     tracing::debug!("url redirects/rewrites glob pattern captures: {caps:?}");
     tracing::debug!("url redirects/rewrites glob pattern destination: {dest_uri:?}");
 
-    match ac.try_replace_all(dest_uri, &caps) {
-        Ok(dest) => {
-            tracing::debug!("url redirects/rewrites glob pattern destination replaced: {dest:?}");
-            Ok(dest)
+    let path_start = path_start(dest_uri);
+    let has_authority = has_authority(dest_uri);
+    let mut dest = String::with_capacity(dest_uri.len() + orig_uri.len());
+    let mut last = 0;
+    let placeholders = ac
+        .try_find_iter(dest_uri)
+        .map_err(|err| Error::new(err).context("failed finding placeholders"))?;
+    for placeholder in placeholders {
+        let cap = caps
+            .get(placeholder.pattern().as_usize())
+            .copied()
+            .unwrap_or("");
+        dest.push_str(&dest_uri[last..placeholder.start()]);
+        if is_before_path(&placeholder, path_start) {
+            let ends_at_path = placeholder.end() == path_start;
+            push_capture_before_path(&mut dest, cap, ends_at_path, has_authority)?;
+        } else {
+            dest.push_str(cap);
         }
-        Err(err) => Err(Error::new(err).context("failed replacing captures")),
+        last = placeholder.end();
     }
+    dest.push_str(&dest_uri[last..]);
+    let dest = keep_on_host(dest_uri, dest);
+    tracing::debug!("url redirects/rewrites glob pattern destination replaced: {dest:?}");
+    Ok(dest)
+}
+
+/// Returns whether `placeholder` sits ahead of the path of its destination, which starts
+/// at `path_start`. A destination that starts with `$0` is fine: the whole matched path
+/// starts with `/`.
+fn is_before_path(placeholder: &aho_corasick::Match, path_start: usize) -> bool {
+    let is_whole_match_first = placeholder.start() == 0 && placeholder.pattern().as_usize() == 0;
+    placeholder.start() < path_start && !is_whole_match_first
+}
+
+/// Appends the capture `cap` of a placeholder that sits ahead of the path of a
+/// destination, so that it can't choose its scheme or host.
+///
+/// `ends_at_path` tells that the path starts right after the placeholder, and
+/// `has_authority` that the destination has a host of its own.
+fn push_capture_before_path(
+    dest: &mut String,
+    cap: &str,
+    ends_at_path: bool,
+    has_authority: bool,
+) -> Result<(), Error> {
+    let is_host_safe = |cap: &str| {
+        cap.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    };
+    let starts_path = cap.is_empty() || cap.starts_with('/');
+    let names_scheme = || cap.split('/').next().is_some_and(|s| s.contains(':'));
+    match (ends_at_path, has_authority) {
+        (true, _) if starts_path => {}
+        // `https://example.com$1`: whatever follows the host is path, not more host
+        (true, true) => dest.push('/'),
+        // `$1`: a relative reference, unless its first segment reads as a scheme
+        (true, false) if !names_scheme() => {}
+        (false, _) if is_host_safe(cap) => {}
+        _ => return Err(Error::new(UnsafeCapture)),
+    }
+    dest.push_str(cap);
+    Ok(())
+}
+
+/// Returns the first `$N` placeholder that `replacer` finds in `dest` ahead of its path,
+/// `None` if all of them are in its path, query or fragment, or `dest` starts with `$0`.
+///
+/// Such a placeholder lets a request try to choose the scheme or host of the destination,
+/// which [`replace_placeholders`] prevents on every request.
+pub(crate) fn placeholder_before_path<'a>(
+    dest: &'a str,
+    replacer: &aho_corasick::AhoCorasick,
+) -> Option<&'a str> {
+    let path_start = path_start(dest);
+    replacer
+        .try_find_iter(dest)
+        .ok()?
+        .find(|m| is_before_path(m, path_start))
+        .map(|m| &dest[m.range()])
+}
+
+/// Returns the byte offset where the path of the URI reference `dest` starts, past its
+/// scheme and authority (RFC 3986 §3, §4.2). Without an authority, a relative reference
+/// or a `scheme:` reference starts its path at its first `/`, `?` or `#`, so that no
+/// placeholder can complete a scheme.
+fn path_start(dest: &str) -> usize {
+    let authority_end = |start: usize| {
+        start
+            + dest[start..]
+                .find(['/', '?', '#'])
+                .unwrap_or(dest.len() - start)
+    };
+    if dest.starts_with("//") {
+        return authority_end(2);
+    }
+    if dest.starts_with('/') {
+        return 0;
+    }
+    match scheme_len(dest) {
+        Some(len) if dest[len..].starts_with("://") => authority_end(len + 3),
+        _ => dest.find(['/', '?', '#']).unwrap_or(dest.len()),
+    }
+}
+
+/// Returns whether the URI reference `dest` has an authority: it starts with `//` or
+/// with `scheme://`.
+fn has_authority(dest: &str) -> bool {
+    dest.starts_with("//") || scheme_len(dest).is_some_and(|len| dest[len..].starts_with("://"))
+}
+
+/// Returns the length of the scheme `dest` starts with, if any (RFC 3986 §3.1).
+fn scheme_len(dest: &str) -> Option<usize> {
+    let len = dest.find(':')?;
+    let mut scheme = dest[..len].bytes();
+    let is_scheme = scheme.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && scheme.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    is_scheme.then_some(len)
+}
+
+/// Collapses the `/` and `\` that `dest` starts with into one `/`, unless the `template`
+/// it was built from starts with `//` itself.
+///
+/// RFC 3986 §4.2: `//host` is a network-path reference, and browsers read `\` as `/` in
+/// http(s) URLs (WHATWG URL Standard), so a capture that adds a second one would make a
+/// `Location` name another host.
+fn keep_on_host(template: &str, dest: String) -> String {
+    if template.starts_with("//") {
+        return dest;
+    }
+    let path = dest.trim_start_matches(['/', '\\']);
+    if dest.len() - path.len() < 2 {
+        return dest;
+    }
+    ["/", path].concat()
+}
+
+/// Answers a request whose path would change the scheme or host of a destination with
+/// `400 Bad Request`, otherwise logs the error and answers `500`.
+pub(crate) fn handle_destination_error<T>(
+    err: Error,
+    opts: &RequestHandlerOpts,
+    req: &Request<T>,
+) -> Option<Result<Response<Body>, Error>> {
+    if !err.is::<UnsafeCapture>() {
+        return handle_error(err, opts, req);
+    }
+    tracing::debug!("url redirects/rewrites: {err}, rejecting the request");
+    Some(error_page::error_response(
+        req.uri(),
+        req.method(),
+        &StatusCode::BAD_REQUEST,
+        &opts.page404,
+        &opts.page50x,
+    ))
 }
 
 /// Rejects a request whose path is too long to match against the rules with
@@ -190,7 +363,7 @@ pub fn get_redirection<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::pre_process;
+    use super::{UnsafeCapture, placeholder_before_path, pre_process, replace_placeholders};
     use crate::{
         Error,
         handler::RequestHandlerOpts,
@@ -444,5 +617,161 @@ mod tests {
                 "/destination4?p=whatever&q=query-string".into()
             ))
         );
+    }
+
+    fn replaced(source: &str, orig: &str, dest: &str) -> Result<String, Error> {
+        let re = Regex::new(source).unwrap();
+        let ac = build_placeholder_replacer(&re);
+        replace_placeholders(orig, &re, dest, &ac)
+    }
+
+    fn is_unsafe(result: Result<String, Error>) -> bool {
+        result.is_err_and(|err| err.is::<UnsafeCapture>())
+    }
+
+    #[test]
+    fn replace_placeholders_keeps_path_destination_on_host() {
+        for (orig, dest, expected) in [
+            ("/blog/post", "/$1", "/post"),
+            ("/blog//evil.example/x", "/$1", "/evil.example/x"),
+            ("/blog/\\evil.example", "/$1", "/evil.example"),
+            ("/blog/\\/\\evil.example", "/$1", "/evil.example"),
+            ("/blog/", "/$1", "/"),
+            ("/blog//x", "/new/$1", "/new//x"),
+            ("/blog//x", "//cdn.example/$1", "//cdn.example//x"),
+            (
+                "/blog//x",
+                "https://example.org/$1",
+                "https://example.org//x",
+            ),
+            ("/blog//evil.example", "$0", "/blog//evil.example"),
+        ] {
+            let out = replaced(r"^/blog/(.*)$", orig, dest).unwrap();
+            assert_eq!(out, expected, "{orig} -> {dest}");
+        }
+        assert_eq!(
+            replaced(r"^(.*)$", "//evil.example/x", "$0").unwrap(),
+            "/evil.example/x"
+        );
+    }
+
+    #[test]
+    fn replace_placeholders_capture_after_host_is_path() {
+        for (orig, dest, expected) in [
+            (
+                "/old/x",
+                "https://new.example.com$1",
+                "https://new.example.com/x",
+            ),
+            (
+                "/old",
+                "https://new.example.com$1",
+                "https://new.example.com",
+            ),
+            (
+                "/old@evil.example",
+                "https://new.example.com$1",
+                "https://new.example.com/@evil.example",
+            ),
+            (
+                "/old.evil.example",
+                "https://new.example.com$1",
+                "https://new.example.com/.evil.example",
+            ),
+            (
+                "/old:x@evil.example",
+                "https://new.example.com$1",
+                "https://new.example.com/:x@evil.example",
+            ),
+            (
+                "/old@evil.example",
+                "//cdn.example$1",
+                "//cdn.example/@evil.example",
+            ),
+            (
+                "/old.evil.example",
+                "https://new.example.com$1/x?y#z",
+                "https://new.example.com/.evil.example/x?y#z",
+            ),
+        ] {
+            let out = replaced(r"^/old(.*)$", orig, dest).unwrap();
+            assert_eq!(out, expected, "{orig} -> {dest}");
+        }
+    }
+
+    #[test]
+    fn replace_placeholders_capture_inside_host_must_be_host_safe() {
+        let source = r"^/t/([^/]*)$";
+        for (orig, expected) in [
+            ("/t/eu", "https://eu.example.com/"),
+            ("/t/a.b-c_d~1", "https://a.b-c_d~1.example.com/"),
+            ("/t/", "https://.example.com/"),
+        ] {
+            let out = replaced(source, orig, "https://$1.example.com/").unwrap();
+            assert_eq!(out, expected, "{orig}");
+        }
+        for orig in [
+            "/t/evil.example\\",
+            "/t/evil.example%2F",
+            "/t/a@b",
+            "/t/a:1",
+            "/t/a?",
+        ] {
+            assert!(
+                is_unsafe(replaced(source, orig, "https://$1.example.com/")),
+                "{orig}"
+            );
+        }
+        assert!(is_unsafe(replaced(source, "/t/x:", "$1//example.com/")));
+    }
+
+    #[test]
+    fn replace_placeholders_leading_capture_cannot_name_a_scheme() {
+        for (orig, expected) in [
+            ("/go/post", "post"),
+            ("/go/a/b:c", "a/b:c"),
+            ("/go//evil.example", "/evil.example"),
+            ("/go/\\\\evil.example", "/evil.example"),
+            ("/go/", ""),
+        ] {
+            assert_eq!(
+                replaced(r"^/go/(.*)$", orig, "$1").unwrap(),
+                expected,
+                "{orig}"
+            );
+        }
+        for orig in [
+            "/go/https://evil.example",
+            "/go/javascript:alert(1)",
+            "/go/x:y",
+            "/go/:x",
+        ] {
+            assert!(is_unsafe(replaced(r"^/go/(.*)$", orig, "$1")), "{orig}");
+        }
+    }
+
+    #[test]
+    fn placeholder_before_path_is_found() {
+        let re = Regex::new(r"^/(.*)/(.*)$").unwrap();
+        let ac = build_placeholder_replacer(&re);
+        for (dest, expected) in [
+            ("/$1", None),
+            ("/a/$1?q=$2#$1", None),
+            ("https://example.com/$1?q=$2#$1", None),
+            ("//example.com/$1", None),
+            ("$0", None),
+            ("$0/x/$1", None),
+            ("$1", Some("$1")),
+            ("x$2/y", Some("$2")),
+            ("https://example.com$1", Some("$1")),
+            ("https://$1.example.com/$2", Some("$1")),
+            ("https://example.com:$2/", Some("$2")),
+            ("//$1/x", Some("$1")),
+            ("$1://example.com/", Some("$1")),
+            ("mailto:$1", Some("$1")),
+            ("$1$0", Some("$1")),
+        ] {
+            assert_eq!(placeholder_before_path(dest, &ac), expected, "{dest}");
+        }
     }
 }

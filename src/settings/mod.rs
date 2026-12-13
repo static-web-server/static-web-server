@@ -106,6 +106,18 @@ pub fn build_placeholder_replacer(regex: &Regex) -> AhoCorasick {
     AhoCorasick::new(&patterns).expect("failed to build Aho-Corasick automaton for placeholders")
 }
 
+/// Warns about a redirect or rewrite destination with a placeholder ahead of its path,
+/// where a request could try to choose its scheme or host.
+fn warn_placeholder_before_path(source: &str, destination: &str, replacer: &AhoCorasick) {
+    if let Some(placeholder) = crate::redirects::placeholder_before_path(destination, replacer) {
+        tracing::warn!(
+            "destination {destination:?} of source {source:?} has the placeholder \
+             {placeholder} before its path: a request whose capture would change its scheme \
+             or host is answered `400`; move the placeholder into the path, as v3 requires"
+        );
+    }
+}
+
 /// The full server CLI and File options.
 pub struct Settings {
     /// General server options
@@ -535,6 +547,11 @@ impl Settings {
                                 })?;
 
                             let replacer = build_placeholder_replacer(&source);
+                            warn_placeholder_before_path(
+                                &rewrites_entry.source,
+                                &rewrites_entry.destination,
+                                &replacer,
+                            );
                             rewrites_vec.push(Rewrites {
                                 source,
                                 destination: rewrites_entry.destination.to_owned(),
@@ -589,6 +606,11 @@ impl Settings {
 
                             let status_code = redirects_entry.kind.to_owned() as u16;
                             let replacer = build_placeholder_replacer(&source);
+                            warn_placeholder_before_path(
+                                &redirects_entry.source,
+                                &redirects_entry.destination,
+                                &replacer,
+                            );
                             redirects_vec.push(Redirects {
                                 host: redirects_entry.host.to_owned(),
                                 source,
