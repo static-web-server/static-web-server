@@ -1,0 +1,36 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.redirects]]
+source = "/assets/main.js"
+destination = "/login"
+kind = 302
+
+[[advanced.redirects]]
+source = "/old/{**}"
+destination = "/new/$1"
+kind = 301
+
+[[advanced.redirects]]
+source = "/caf%C3%A9"
+destination = "/cafe"
+kind = 301
+
+# Sources in other spellings than the one request paths are matched in
+[[advanced.redirects]]
+source = "/%61lias"
+destination = "/alias-hit"
+kind = 301
+
+[[advanced.redirects]]
+source = "/my file%2b"
+destination = "/space-hit"
+kind = 301
+
+[[advanced.redirects]]
+source = "/caf%c3%a9/[x]"
+destination = "/lower-hit"
+kind = 301

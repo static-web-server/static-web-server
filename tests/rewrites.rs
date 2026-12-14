@@ -325,4 +325,56 @@ pub mod tests {
             assert_eq!((status, loc.as_str()), expected, "{uri}");
         }
     }
+
+    /// Spellings of `/assets/main.js` that the file layer resolves to the same file.
+    const MAIN_JS_SPELLINGS: [&str; 8] = [
+        "/assets/main.js",
+        "/assets/./main.js",
+        "//assets/main.js",
+        "/assets//main.js",
+        "/assets/%6Dain.js",
+        "/assets%2Fmain.js",
+        "/assets/%2e/main.js",
+        "/./assets/%2E%2F/main.js",
+    ];
+
+    #[tokio::test]
+    async fn rewrites_match_every_spelling_of_a_path() {
+        let opts = fixture_settings("toml/rewrites_path_equivalence.toml");
+        let req_handler =
+            fixture_req_handler(fixture_req_handler_opts(opts.general, opts.advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+        for uri in MAIN_JS_SPELLINGS {
+            let mut req = Request::default();
+            *req.uri_mut() = uri.parse().unwrap();
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 200, "{uri}");
+            assert_eq!(
+                req.uri(),
+                "/404.html",
+                "{uri} is the same file as /assets/main.js"
+            );
+        }
+    }
+
+    /// Ways to ask for a file as if it were a directory.
+    const DIRECTORY_SPELLINGS: [&str; 8] = ["/", "//", "/.", "/..", "%2F", "%2f", "/%2e", "%2F."];
+
+    #[tokio::test]
+    async fn rewrites_on_a_file_are_not_skipped_by_a_directory_spelling() {
+        let opts = fixture_settings("toml/rewrites_path_equivalence.toml");
+        let req_handler =
+            fixture_req_handler(fixture_req_handler_opts(opts.general, opts.advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+        for spelling in DIRECTORY_SPELLINGS {
+            let uri = ["/assets/main.js", spelling].concat();
+            let mut req = Request::default();
+            *req.uri_mut() = uri.parse().unwrap();
+            let mut res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 404, "{uri}");
+            assert_eq!(req.uri(), uri.as_str(), "{uri} must not be rewritten");
+            let body = hyper::body::to_bytes(res.body_mut()).await.unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains("Static Web Server running"));
+        }
+    }
 }

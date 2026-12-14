@@ -9,6 +9,7 @@
 use headers::HeaderValue;
 use hyper::{Body, Request, Response, StatusCode, Uri, header::HOST};
 
+use crate::fs::path::rule_path;
 use crate::{
     Error,
     handler::RequestHandlerOpts,
@@ -30,9 +31,10 @@ pub(crate) fn pre_process<T>(
         return Some(uri_too_long(opts, req));
     }
 
-    let matched = rewrite_uri_path(uri_path, Some(rewrites))?;
+    let uri_path = rule_path(uri_path);
+    let matched = rewrite_uri_path(&uri_path, Some(rewrites))?;
     let dest = match replace_placeholders(
-        uri_path,
+        &uri_path,
         &matched.source,
         &matched.destination,
         &matched.replacer,

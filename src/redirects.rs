@@ -23,6 +23,7 @@ use headers::HeaderValue;
 use hyper::{Body, Request, Response, StatusCode};
 use regex_lite::Regex;
 
+use crate::fs::path::rule_path;
 use crate::{Error, error_page, handler::RequestHandlerOpts, settings::Redirects};
 
 /// Maximum URI length (bytes) that will be fed to the redirect regex
@@ -56,9 +57,10 @@ pub(crate) fn pre_process<T>(
     if let Some(uri_port) = uri.port_u16() {
         uri_host.push_str(&format!(":{uri_port}"));
     }
-    let matched = get_redirection(&uri_host, uri_path, Some(redirects))?;
+    let uri_path = rule_path(uri_path);
+    let matched = get_redirection(&uri_host, &uri_path, Some(redirects))?;
     let mut dest = match replace_placeholders(
-        uri_path,
+        &uri_path,
         &matched.source,
         &matched.destination,
         &matched.replacer,

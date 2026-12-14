@@ -165,6 +165,7 @@ pub(crate) mod metrics;
 pub mod redirects;
 pub(crate) mod response;
 pub mod rewrites;
+pub(crate) mod rule_source;
 pub mod security_headers;
 pub mod server;
 pub mod service;

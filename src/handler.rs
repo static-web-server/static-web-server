@@ -452,6 +452,67 @@ mod tests {
     use crate::mem_cache::cache::{CACHE_STORE, MemCacheOpts};
 
     #[tokio::test]
+    async fn cached_file_is_not_served_for_a_directory_spelling() {
+        let temp_dir = tempfile::tempdir().expect("unexpected error creating web root");
+        let root_dir = temp_dir
+            .path()
+            .canonicalize()
+            .expect("unexpected error canonicalizing web root");
+        std::fs::write(root_dir.join("cached.txt"), "cached")
+            .expect("unexpected error writing file");
+
+        let _ = CACHE_STORE.set(
+            mini_moka::sync::Cache::builder()
+                .max_capacity(8)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
+        );
+        for redirect_trailing_slash in [true, false] {
+            let req_handler = RequestHandler {
+                opts: Arc::new(RequestHandlerOpts {
+                    root_dir: root_dir.clone(),
+                    memory_cache: Some(MemCacheOpts::new(8)),
+                    redirect_trailing_slash,
+                    ..Default::default()
+                }),
+            };
+            let get = |uri: &str| {
+                let mut req = Request::new(Body::empty());
+                *req.uri_mut() = uri.parse().unwrap();
+                req
+            };
+
+            let mut req = get("/cached.txt");
+            let resp = req_handler.handle(&mut req, None).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                hyper::body::to_bytes(resp.into_body()).await.unwrap(),
+                "cached"
+            );
+            let key =
+                compact_str::CompactString::from(root_dir.join("cached.txt").to_str().unwrap());
+            assert!(
+                CACHE_STORE
+                    .get()
+                    .and_then(|store| store.get(&key))
+                    .is_some(),
+                "file was not cached"
+            );
+
+            for spelling in ["/", "//", "/.", "/..", "%2F", "/%2e"] {
+                let uri = ["/cached.txt", spelling].concat();
+                let mut req = get(&uri);
+                let resp = req_handler.handle(&mut req, None).await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::NOT_FOUND,
+                    "{uri} with redirect-trailing-slash {redirect_trailing_slash}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn basic_auth_options_never_serves_cached_file() {
         let temp_dir = tempfile::tempdir().expect("unexpected error creating web root");
         let root_dir = temp_dir

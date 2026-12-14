@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::Result;
 use crate::conditional_headers::ConditionalHeaders;
 use crate::fs::meta::{FileMetadata, try_file_open, try_metadata, try_metadata_with_html_suffix};
-use crate::fs::path::{PathExt, sanitize_path};
+use crate::fs::path::{PathExt, names_dir, sanitize_path};
 use crate::http_ext::{HTTP_SUPPORTED_METHODS, MethodExt};
 use crate::response::response_body;
 
@@ -443,6 +443,7 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
 
     let uri_path = opts.uri_path;
     let mut file_path = sanitize_path(opts.base_path, uri_path)?;
+    let names_dir = names_dir(uri_path);
 
     // Answered before the path is resolved, so the reply doesn't tell whether
     // a path exists, is a directory, or is denied
@@ -461,11 +462,19 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
     if opts.memory_cache.is_some() && (method.is_get() || method.is_head()) {
         // NOTE: we only support a default auto index for directory requests
         // when working on a memory-cache context.
-        if opts.redirect_trailing_slash && uri_path.ends_with('/') {
+        let is_index = opts.redirect_trailing_slash && uri_path.ends_with('/');
+        if is_index {
             file_path.push("index.html");
         }
 
-        if let Some(result) = cache::get_or_acquire(file_path.as_path(), headers_opt).await {
+        // A cached entry is a regular file, which a path that names a directory doesn't
+        // serve unless it is the index just appended
+        let cached = if is_index || !names_dir {
+            cache::get_or_acquire(file_path.as_path(), headers_opt).await
+        } else {
+            None
+        };
+        if let Some(result) = cached {
             match result {
                 cache::CacheResult::Hit(result) => {
                     return Ok(StaticFileResponse {
@@ -495,6 +504,7 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
         headers_opt,
         opts.compression_static,
         opts.index_files,
+        names_dir,
     )?;
 
     // The positive containment cache may only be reused when the no-symlink
@@ -703,16 +713,25 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
 /// the file that is streamed must be opened only after the containment and
 /// symlink checks have run, and from the canonical path they resolved. See
 /// [`enforce_path_security`].
+///
+/// Fails with `404` when the request path `names_dir` (see
+/// [`crate::fs::path::names_dir`]) but `file_path` is not a directory, so
+/// `/file/` doesn't serve `/file`.
 fn get_composed_file_metadata<'a>(
     mut file_path: &'a mut PathBuf,
     headers: &'a HeaderMap<HeaderValue>,
     compression_static: bool,
     mut index_files: &'a [&'a str],
+    names_dir: bool,
 ) -> Result<FileMetadata<'a>, StatusCode> {
     tracing::trace!("getting metadata for file {}", file_path.display());
 
     // Try to find the file path on the file system
     match try_metadata(file_path) {
+        Ok((_, false)) if names_dir => {
+            tracing::debug!("file requested as a directory: {:?}", file_path.display());
+            Err(StatusCode::NOT_FOUND)
+        }
         Ok((_, is_dir)) => {
             // Whether the resolved `file_path` points to an existing file.
             // For non-directory requests this is always true.

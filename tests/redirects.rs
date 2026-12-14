@@ -557,4 +557,162 @@ pub mod tests {
             assert_eq!(location(toml, uri).await, (400, String::new()), "{uri}");
         }
     }
+
+    /// Spellings of `/assets/main.js` that the file layer resolves to the same file.
+    const MAIN_JS_SPELLINGS: [&str; 8] = [
+        "/assets/main.js",
+        "/assets/./main.js",
+        "//assets/main.js",
+        "/assets//main.js",
+        "/assets/%6Dain.js",
+        "/assets%2Fmain.js",
+        "/assets/%2e/main.js",
+        "/./assets/%2E%2F/main.js",
+    ];
+
+    async fn redirect_of(fixture: &str, uri: &str) -> (u16, String) {
+        let opts = fixture_settings(fixture);
+        let req_handler =
+            fixture_req_handler(fixture_req_handler_opts(opts.general, opts.advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+        let mut req = Request::default();
+        *req.uri_mut() = uri.parse().unwrap();
+        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+        let loc = res
+            .headers()
+            .get("location")
+            .map(|l| l.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (res.status().as_u16(), loc)
+    }
+
+    #[tokio::test]
+    async fn redirects_match_every_spelling_of_a_path() {
+        for uri in MAIN_JS_SPELLINGS {
+            assert_eq!(
+                redirect_of("toml/redirects_path_equivalence.toml", uri).await,
+                (302, "/login".to_owned()),
+                "{uri} is the same file as /assets/main.js"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[tokio::test]
+    async fn redirects_match_any_case_on_case_insensitive_platforms() {
+        for uri in ["/ASSETS/main.js", "/Assets/Main.JS"] {
+            assert_eq!(
+                redirect_of("toml/redirects_path_equivalence.toml", uri).await,
+                (302, "/login".to_owned()),
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_capture_the_canonical_path() {
+        let toml = "toml/redirects_path_equivalence.toml";
+        for (uri, expected) in [
+            ("/old/a/b", "/new/a/b"),
+            ("/old/a/./b//c", "/new/a/b/c"),
+            ("/old/a%2Fb", "/new/a/b"),
+            ("/old/%61%20b", "/new/a%20b"),
+            ("/old/caf%c3%a9", "/new/caf%C3%A9"),
+            ("/old/a/", "/new/a/"),
+            ("/old/a/.", "/new/a/"),
+            ("/old/a?q=1", "/new/a?q=1"),
+        ] {
+            assert_eq!(
+                redirect_of(toml, uri).await,
+                (301, expected.to_owned()),
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_encoded_source_matches_any_hex_case() {
+        let toml = "toml/redirects_path_equivalence.toml";
+        for uri in ["/caf%C3%A9", "/caf%c3%a9"] {
+            assert_eq!(
+                redirect_of(toml, uri).await,
+                (301, "/cafe".to_owned()),
+                "{uri}"
+            );
+        }
+    }
+
+    /// Ways to ask for a file as if it were a directory.
+    const DIRECTORY_SPELLINGS: [&str; 8] = ["/", "//", "/.", "/..", "%2F", "%2f", "/%2e", "%2F."];
+
+    #[tokio::test]
+    async fn redirects_on_a_file_are_not_skipped_by_a_directory_spelling() {
+        // Rules tell `/file` and `/file/` apart, and the file layer serves no file for a
+        // path that names a directory. `main.js` has a rule, `tiny.js` has none
+        for redirect_trailing_slash in [true, false] {
+            let opts = fixture_settings("toml/redirects_path_equivalence.toml");
+            let general = static_web_server::settings::cli::General {
+                redirect_trailing_slash,
+                ..opts.general
+            };
+            let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+            let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+            for method in [hyper::Method::GET, hyper::Method::HEAD] {
+                for file in ["/assets/main.js", "/assets/tiny.js"] {
+                    for spelling in DIRECTORY_SPELLINGS {
+                        let uri = [file, spelling].concat();
+                        let mut req = Request::default();
+                        *req.method_mut() = method.clone();
+                        *req.uri_mut() = uri.parse().unwrap();
+                        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+                        assert_eq!(
+                            res.status(),
+                            404,
+                            "{method} {uri} with redirect-trailing-slash {redirect_trailing_slash}"
+                        );
+                        assert!(res.headers().get("location").is_none(), "{uri}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_directories_are_served_in_any_spelling() {
+        let opts = fixture_settings("toml/redirects_path_equivalence.toml");
+        let req_handler =
+            fixture_req_handler(fixture_req_handler_opts(opts.general, opts.advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+        // A directory spelling without a final `/` gets the trailing slash redirect
+        for (uri, status) in [
+            ("/assets/", 200),
+            ("/./assets//", 200),
+            ("/assets/.", 308),
+            ("/assets%2F", 308),
+        ] {
+            let mut req = Request::default();
+            *req.uri_mut() = uri.parse().unwrap();
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), status, "{uri} is a directory");
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_source_matches_in_any_spelling() {
+        let toml = "toml/redirects_path_equivalence.toml";
+        for (uri, expected) in [
+            ("/alias", "/alias-hit"),
+            ("/%61lias", "/alias-hit"),
+            ("/my%20file+", "/space-hit"),
+            ("/my%20file%2B", "/space-hit"),
+            ("/caf%C3%A9/x", "/lower-hit"),
+            ("/caf%c3%a9/%78", "/lower-hit"),
+        ] {
+            assert_eq!(
+                redirect_of(toml, uri).await,
+                (301, expected.to_owned()),
+                "{uri}"
+            );
+        }
+    }
 }

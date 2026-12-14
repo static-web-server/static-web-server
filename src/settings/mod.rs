@@ -513,16 +513,18 @@ impl Settings {
 
                         // Compile a glob pattern for each rewrite sources entry
                         for rewrites_entry in rewrites_entries.iter() {
-                            let source = GlobBuilder::new(&rewrites_entry.source)
-                                .literal_separator(true)
-                                .build()
-                                .with_context(|| {
-                                    format!(
-                                        "can not compile glob pattern for rewrite source: {}",
-                                        rewrites_entry.source
-                                    )
-                                })?
-                                .compile_matcher();
+                            let source = GlobBuilder::new(&crate::rule_source::spelling(
+                                &rewrites_entry.source,
+                            ))
+                            .literal_separator(true)
+                            .build()
+                            .with_context(|| {
+                                format!(
+                                    "can not compile glob pattern for rewrite source: {}",
+                                    rewrites_entry.source
+                                )
+                            })?
+                            .compile_matcher();
 
                             let pattern = source
                                 .glob()
@@ -539,7 +541,7 @@ impl Settings {
                             );
                             tracing::debug!("url rewrites regex equivalent: {}", pattern);
 
-                            let source = Regex::new(&pattern).with_context(|| {
+                            let source = rule_regex(&pattern).with_context(|| {
                                     format!(
                                         "can not compile regex pattern equivalent for rewrite source: {}",
                                         pattern
@@ -571,16 +573,18 @@ impl Settings {
 
                         // Compile a glob pattern for each redirect sources entry
                         for redirects_entry in redirects_entries.iter() {
-                            let source = GlobBuilder::new(&redirects_entry.source)
-                                .literal_separator(true)
-                                .build()
-                                .with_context(|| {
-                                    format!(
-                                        "can not compile glob pattern for redirect source: {}",
-                                        redirects_entry.source
-                                    )
-                                })?
-                                .compile_matcher();
+                            let source = GlobBuilder::new(&crate::rule_source::spelling(
+                                &redirects_entry.source,
+                            ))
+                            .literal_separator(true)
+                            .build()
+                            .with_context(|| {
+                                format!(
+                                    "can not compile glob pattern for redirect source: {}",
+                                    redirects_entry.source
+                                )
+                            })?
+                            .compile_matcher();
 
                             let pattern = source
                                 .glob()
@@ -597,7 +601,7 @@ impl Settings {
                             );
                             tracing::debug!("url redirects regex equivalent: {}", pattern);
 
-                            let source = Regex::new(&pattern).with_context(|| {
+                            let source = rule_regex(&pattern).with_context(|| {
                                     format!(
                                         "can not compile regex pattern equivalent for redirect source: {}",
                                         pattern
@@ -779,3 +783,18 @@ fn read_file_settings(config_file: &Path) -> Result<Option<(FileSettings, PathBu
     }
     Ok(None)
 }
+
+/// Compiles the regex of a redirect or rewrite source in its
+/// [`crate::rule_source::spelling`]. On macOS and Windows, whose default file systems
+/// ignore letter case, it ignores ASCII case too, so a rule can't be skipped by changing
+/// the case of a path that reaches the same file.
+fn rule_regex(pattern: &str) -> std::result::Result<Regex, regex_lite::Error> {
+    if cfg!(any(target_os = "macos", windows)) {
+        Regex::new(&format!("(?i){pattern}"))
+    } else {
+        Regex::new(pattern)
+    }
+}
+
+#[cfg(test)]
+mod tests {}

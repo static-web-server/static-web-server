@@ -1,0 +1,9 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.rewrites]]
+source = "/assets/main.js"
+destination = "/404.html"
