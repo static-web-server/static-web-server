@@ -3,7 +3,7 @@
 // See https://static-web-server.net/ for more information
 // Copyright (C) 2019-present Jose Quintana <joseluisq.net>
 
-//! Spelling of redirect and rewrite `source` globs.
+//! Spelling of redirect, rewrite and custom headers `source` globs.
 //!
 //! Sources are matched against [`crate::fs::path::rule_path`] spellings of request paths,
 //! so their text is spelled the same way before it is compiled.
@@ -32,6 +32,14 @@ pub(crate) fn spelling(glob: &str) -> String {
         );
     }
     spelling
+}
+
+/// Returns the rule path spelling of the `source` glob of a custom headers rule.
+///
+/// It gets no warning when it matches no rule path: a header source is still matched
+/// against the request path as sent.
+pub(crate) fn header_spelling(glob: &str) -> String {
+    rule_spelling(glob)
 }
 
 /// Spells the text of a `source` glob the way rule paths are spelled: percent-escapes in

@@ -319,11 +319,16 @@ pub mod tests {
                 (301, "https://new.example.com/@evil.example"),
             ),
             ("/t/eu", (302, "https://eu.example.com/")),
-            ("/t/evil.example\\", (400, "")),
         ] {
             let (status, loc) = location(toml, uri).await;
             assert_eq!((status, loc.as_str()), expected, "{uri}");
         }
+        // Windows serves no path segment with a `\`, which separates segments there, so
+        // this path matches no rule and names no file: `404`
+        let (status, loc) = location(toml, "/t/evil.example\\").await;
+        let rejected: &[u16] = if cfg!(windows) { &[400, 404] } else { &[400] };
+        assert!(rejected.contains(&status), "{status}");
+        assert_eq!(loc, "");
     }
 
     /// Spellings of `/assets/main.js` that the file layer resolves to the same file.

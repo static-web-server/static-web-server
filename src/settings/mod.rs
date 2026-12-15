@@ -10,7 +10,7 @@ use aho_corasick::AhoCorasick;
 #[cfg(feature = "http2")]
 use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches};
-use globset::{Glob, GlobBuilder, GlobMatcher};
+use globset::{GlobBuilder, GlobMatcher};
 use headers::HeaderMap;
 use hyper::StatusCode;
 use regex_lite::Regex;
@@ -487,14 +487,13 @@ impl Settings {
 
                         // Compile a glob pattern for each header sources entry
                         for headers_entry in headers_entries.iter() {
-                            let source = Glob::new(&headers_entry.source)
-                                .with_context(|| {
+                            let source =
+                                header_matcher(&headers_entry.source).with_context(|| {
                                     format!(
                                         "can not compile glob pattern for header source: {}",
                                         headers_entry.source
                                     )
-                                })?
-                                .compile_matcher();
+                                })?;
 
                             headers_vec.push(Headers {
                                 source,
@@ -782,6 +781,17 @@ fn read_file_settings(config_file: &Path) -> Result<Option<(FileSettings, PathBu
         return Ok(Some((settings, file_path_resolved)));
     }
     Ok(None)
+}
+
+/// Compiles the matcher of a custom headers source in its
+/// [`crate::rule_source::header_spelling`]. `*` crosses `/`, as it always did for header
+/// sources. On macOS and Windows, whose default file systems ignore letter case, it
+/// ignores it too.
+fn header_matcher(source: &str) -> std::result::Result<GlobMatcher, globset::Error> {
+    let glob = GlobBuilder::new(&crate::rule_source::header_spelling(source))
+        .case_insensitive(cfg!(any(target_os = "macos", windows)))
+        .build()?;
+    Ok(glob.compile_matcher())
 }
 
 /// Compiles the regex of a redirect or rewrite source in its

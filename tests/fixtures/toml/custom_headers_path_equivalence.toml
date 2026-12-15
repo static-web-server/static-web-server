@@ -1,0 +1,31 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.headers]]
+source = "/assets/**"
+headers = { X-Assets = "1" }
+
+[[advanced.headers]]
+source = "/assets/main.js"
+headers = { X-Main = "1" }
+
+[[advanced.headers]]
+source = "/assets/index.html"
+headers = { X-Index = "1" }
+
+[[advanced.headers]]
+source = "/404.html"
+headers = { X-Page = "1" }
+
+# What a directory request was matched against before, and still is
+[[advanced.headers]]
+source = "/assets//index.html"
+headers = { X-Sent = "1" }
+
+# A source in another spelling than the one request paths are matched in
+[[advanced.headers]]
+source = "/%61ssets/tiny.js"
+headers = { X-Tiny = "1" }

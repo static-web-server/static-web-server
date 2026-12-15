@@ -408,7 +408,13 @@ impl RequestHandler {
                 let resp = security_headers::post_process(&self.opts, req, resp)?;
 
                 // Add/update custom headers
-                let resp = custom_headers::post_process(&self.opts, req, resp, file_path.as_ref())?;
+                let resp = custom_headers::post_process(
+                    &self.opts,
+                    req,
+                    resp,
+                    file_path.as_deref(),
+                    base_path,
+                )?;
 
                 Ok(resp)
             }

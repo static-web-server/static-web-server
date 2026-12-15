@@ -464,6 +464,86 @@ pub mod tests {
         location.starts_with('/') && !location[1..].starts_with(['/', '\\'])
     }
 
+    /// Whether a response can't send the client to another host than the one that answered
+    /// or `origin`: it is no redirect, or its `Location` lies under `origin`, or has neither
+    /// a scheme nor an authority.
+    fn stays_on_host(status: u16, location: &str, origin: &str) -> bool {
+        if !(300..400).contains(&status) {
+            return location.is_empty();
+        }
+        let is_under_origin = location == origin || location.starts_with(&[origin, "/"].concat());
+        if !origin.is_empty() && is_under_origin {
+            return true;
+        }
+        let first_segment = location.split(['/', '?', '#']).next().unwrap_or_default();
+        let names_authority = location
+            .chars()
+            .take(2)
+            .filter(|c| matches!(c, '/' | '\\'))
+            .count()
+            == 2;
+        !first_segment.contains(':') && !names_authority
+    }
+
+    #[test]
+    fn stays_on_host_tells_hostile_locations_apart() {
+        let origin = "https://new.example.com";
+        // What Windows answers for the requests below, and other harmless responses
+        for (status, location, origin) in [
+            (308, "/old:x@evil.example/", origin),
+            (301, "a", ""),
+            (404, "", ""),
+            (400, "", origin),
+            (301, "https://new.example.com", origin),
+            (301, "https://new.example.com/@evil.example", origin),
+            (301, "/evil.example/x", ""),
+            (301, "evil.example", ""),
+            (301, "a/b:c", ""),
+        ] {
+            assert!(
+                stays_on_host(status, location, origin),
+                "{status} {location}"
+            );
+        }
+        for (status, location, origin) in [
+            (301, "https://new.example.com@evil.example", origin),
+            (301, "https://new.example.com.evil.example", origin),
+            (301, "https://evil.example", origin),
+            (301, "https://evil.example", ""),
+            (301, "//evil.example/x", ""),
+            (301, "//evil.example/x", origin),
+            (301, "/\\evil.example", ""),
+            (301, "\\\\evil.example", ""),
+            (301, "javascript:alert(1)", ""),
+            (200, "https://evil.example", ""),
+        ] {
+            assert!(
+                !stays_on_host(status, location, origin),
+                "{status} {location}"
+            );
+        }
+    }
+
+    /// Asserts the response to `uri`. Windows serves no path segment with a `:` or a `\`,
+    /// which separates segments there, so a request with one reaches no rule, or reaches
+    /// it without that segment: there, only [`stays_on_host`] is asserted.
+    async fn assert_location_or_on_host(
+        toml: &str,
+        uri: &str,
+        expected: (u16, &str),
+        origin: &str,
+    ) {
+        let (status, loc) = location(toml, uri).await;
+        if cfg!(windows) {
+            assert!(
+                stays_on_host(status, &loc, origin),
+                "{uri} -> {status} {loc}"
+            );
+        } else {
+            assert_eq!((status, loc.as_str()), expected, "{uri}");
+        }
+    }
+
     #[tokio::test]
     async fn redirects_placeholder_cannot_name_another_host() {
         let toml = "toml/redirects_network_path.toml";
@@ -498,15 +578,12 @@ pub mod tests {
     #[tokio::test]
     async fn redirects_capture_after_the_host_is_path() {
         let toml = "toml/redirects_network_path.toml";
+        let origin = "https://new.example.com";
         for (uri, expected) in [
             ("/old/x", "https://new.example.com/x"),
             ("/old", "https://new.example.com"),
             ("/old@evil.example", "https://new.example.com/@evil.example"),
             ("/old.evil.example", "https://new.example.com/.evil.example"),
-            (
-                "/old:x@evil.example",
-                "https://new.example.com/:x@evil.example",
-            ),
         ] {
             assert_eq!(
                 location(toml, uri).await,
@@ -514,6 +591,9 @@ pub mod tests {
                 "{uri}"
             );
         }
+        let expected = (301, "https://new.example.com/:x@evil.example");
+        assert_location_or_on_host(toml, "/old:x@evil.example", expected, origin).await;
+
         let (status, loc) = location(toml, "/old//evil.example").await;
         assert_eq!(status, 301);
         assert!(loc.starts_with("https://new.example.com/"), "{loc}");
@@ -524,7 +604,6 @@ pub mod tests {
         let toml = "toml/redirects_network_path.toml";
         for (uri, expected) in [
             ("/go/post", "post"),
-            ("/go/a/b:c", "a/b:c"),
             ("/out/x", "/x"),
             ("/out//evil.example", "/evil.example"),
         ] {
@@ -534,15 +613,20 @@ pub mod tests {
                 "{uri}"
             );
         }
+        assert_location_or_on_host(toml, "/go/a/b:c", (301, "a/b:c"), "").await;
+
         let (status, loc) = location(toml, "/out/\\evil.example").await;
-        assert_eq!(status, 301);
-        assert!(is_same_host_path(&loc), "{loc}");
+        assert!(stays_on_host(status, &loc, ""), "{status} {loc}");
+        if cfg!(not(windows)) {
+            assert_eq!(status, 301);
+            assert!(is_same_host_path(&loc), "{loc}");
+        }
         for uri in [
             "/go/https://evil.example",
             "/go/javascript:alert(1)",
             "/go/x:y",
         ] {
-            assert_eq!(location(toml, uri).await, (400, String::new()), "{uri}");
+            assert_location_or_on_host(toml, uri, (400, ""), "").await;
         }
     }
 
@@ -553,8 +637,15 @@ pub mod tests {
             location(toml, "/t/eu-1.a").await,
             (301, "https://eu-1.a.example.com/".to_owned())
         );
-        for uri in ["/t/evil.example\\", "/t/a@b", "/t/a:1", "/t/a%40b"] {
+        for uri in ["/t/a@b", "/t/a%40b"] {
             assert_eq!(location(toml, uri).await, (400, String::new()), "{uri}");
+        }
+        // On Windows such a path matches no rule and names no file: `404`
+        for uri in ["/t/evil.example\\", "/t/a:1"] {
+            let (status, loc) = location(toml, uri).await;
+            let rejected: &[u16] = if cfg!(windows) { &[400, 404] } else { &[400] };
+            assert!(rejected.contains(&status), "{uri} -> {status}");
+            assert_eq!(loc, "", "{uri}");
         }
     }
 
