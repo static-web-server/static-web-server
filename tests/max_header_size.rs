@@ -331,7 +331,15 @@ mod tests {
 
         /// Send `head` over a TLS connection that negotiates HTTP/1.1 and return the response status line.
         async fn send_tls(port: u16, head: Vec<u8>) -> String {
-            let mut config = ClientConfig::builder()
+            #[cfg(feature = "http2-fips")]
+            let provider = tokio_rustls::rustls::crypto::default_fips_provider();
+            #[cfg(not(feature = "http2-fips"))]
+            #[allow(deprecated)]
+            let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+
+            let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerify))
                 .with_no_client_auth();

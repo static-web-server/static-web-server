@@ -31,6 +31,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::{Error as TlsError, ServerConfig};
 
 use crate::transport::Transport;
@@ -165,13 +166,29 @@ impl TlsConfigBuilder {
             _ => TlsConfigError::InvalidIdentityPem,
         })?;
 
-        let mut config = ServerConfig::builder()
+        let mut config = ServerConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| TlsConfigError::Io(io::Error::other(err)))?
             .with_no_client_auth()
             .with_single_cert(cert, key)
             .map_err(TlsConfigError::InvalidKey)?;
         config.alpn_protocols = vec!["h2".into(), "http/1.1".into()];
         Ok(config)
     }
+}
+
+/// Returns the crypto provider selected by the enabled feature.
+#[cfg(feature = "http2-fips")]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(tokio_rustls::rustls::crypto::default_fips_provider())
+}
+
+/// Returns the crypto provider selected by the enabled feature.
+// Same provider the deprecated `ServerConfig::builder()` used to select for the `ring` feature.
+#[cfg(all(feature = "http2-ring", not(feature = "http2-fips")))]
+#[allow(deprecated)]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
 }
 
 impl Default for TlsConfigBuilder {
