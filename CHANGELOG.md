@@ -5,14 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v2.44.4 - 2026-12-15
+
+This new `v2.44.4` brings security improvements and dependency updates.
+
+**Security updates**
+
+This release includes security updates related to the URL redirects, URL rewrites, custom headers and `X-Forwarded-For` logging features.
+
+We encourage users to update to this version. We will provide more details about the fixed security issues in the next few days.
+
+**Fixes**
+
+- [1d07eb2][1d07eb2] Update dependencies. PR [#853][853] by [@joseluisq][joseluisq]
+
+[1d07eb2]: https://github.com/static-web-server/static-web-server/commit/1d07eb2
+
+[853]: https://github.com/static-web-server/static-web-server/pull/853
+
+For more details see the [v2.44.4 milestone][v2444-milestone] and the full changelog [v2.44.3...v2.44.4][v2444-diff].
+
+[v2444-diff]: https://github.com/static-web-server/static-web-server/compare/v2.44.3...v2.44.4
+[v2444-milestone]: https://github.com/static-web-server/static-web-server/milestone/49?closed=1
+
 ## v2.44.3 - 2026-11-16
 
 This new `v2.44.3` brings bug fixes and security improvements.
 
 **Security updates**
 
-This release includes security updates related to the request header size limits, compression and `X-Real-IP`/`X-Forwarded-For` logging features.
-We encourage users to update to this version. We will provide more details about the fixed security issues in the next few days.
+This release includes security updates related to the request header size limits, compression and `X-Real-IP`/`X-Forwarded-For` logging features. Users are encouraged to update to this version. Below are the advisories published and ordered by severity.
+
+- Request header size limits (Low): [GHSA-6hf7-c27r-5x8p](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-6hf7-c27r-5x8p)
+- Compression (Low): [GHSA-4q2p-cw9r-mwxm](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-4q2p-cw9r-mwxm)
+- `X-Real-IP`/`X-Forwarded-For` logging (Low): [GHSA-fhwj-gwjw-43fj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fhwj-gwjw-43fj)
 
 **Fixes**
 
