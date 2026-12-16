@@ -819,9 +819,9 @@ mod live_http1_tls_tests {
 #[cfg(all(feature = "tls", feature = "http2"))]
 #[cfg(test)]
 mod live_http2_tls_tests {
-    use http::StatusCode;
-    use http_body_util::Empty;
-    use hyper::Request;
+    use http::{Method, StatusCode};
+    use http_body_util::{BodyExt, Empty};
+    use hyper::{Request, Response, body::Incoming};
     use hyper_util::rt::{TokioExecutor, TokioIo};
     use rustls_pki_types::ServerName;
     use tokio::io::AsyncReadExt;
@@ -838,6 +838,13 @@ mod live_http2_tls_tests {
     }
 
     async fn https_send_http2(port: u16, req: Request<Empty<bytes::Bytes>>) -> StatusCode {
+        https_send_http2_response(port, req).await.status()
+    }
+
+    async fn https_send_http2_response(
+        port: u16,
+        req: Request<Empty<bytes::Bytes>>,
+    ) -> Response<Incoming> {
         let cfg = tls_client_config(&["h2"]);
         let connector = TlsConnector::from(cfg);
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -855,11 +862,7 @@ mod live_http2_tls_tests {
                 .expect("HTTP/2 handshake");
         tokio::spawn(conn);
 
-        sender
-            .send_request(req)
-            .await
-            .expect("send request")
-            .status()
+        sender.send_request(req).await.expect("send request")
     }
 
     #[tokio::test]
@@ -1024,6 +1027,135 @@ mod live_http2_tls_tests {
             .expect("second connection not accepted after the first one closed");
 
         drop(second);
+        shutdown_server(cancel_tx, handle).await;
+    }
+
+    #[tokio::test]
+    async fn head_requests_return_empty_body_without_protocol_error() {
+        let (port, cancel_tx, handle) = spawn_server(&["--http2"]);
+        wait_for_server(port).await;
+
+        let file_len = std::fs::metadata("tests/fixtures/public/index.htm")
+            .unwrap()
+            .len();
+        let br_len = std::fs::metadata("tests/fixtures/public/index.htm.br")
+            .unwrap()
+            .len();
+
+        // Identity file HEAD over HTTP/2.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("https://localhost:{port}/index.htm"))
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::time::timeout(TIMEOUT, https_send_http2_response(port, req))
+            .await
+            .expect("identity HEAD timed out");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        let body = tokio::time::timeout(TIMEOUT, resp.into_body().collect())
+            .await
+            .expect("identity HEAD body timed out")
+            .expect("identity HEAD body must not fail with PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
+        // HEAD with `Range` over HTTP/2, which is ignored.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("https://localhost:{port}/index.htm"))
+            .header("range", "bytes=0-9")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::time::timeout(TIMEOUT, https_send_http2_response(port, req))
+            .await
+            .expect("range HEAD timed out");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        assert!(resp.headers().get("content-range").is_none());
+        let body = tokio::time::timeout(TIMEOUT, resp.into_body().collect())
+            .await
+            .expect("range HEAD body timed out")
+            .expect("range HEAD body must not fail with PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
+        // Pre-compressed variant HEAD over HTTP/2.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("https://localhost:{port}/index.htm"))
+            .header("accept-encoding", "br")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::time::timeout(TIMEOUT, https_send_http2_response(port, req))
+            .await
+            .expect("pre-compressed HEAD timed out");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-encoding"], "br");
+        assert_eq!(resp.headers()["content-length"], br_len.to_string());
+        let body = tokio::time::timeout(TIMEOUT, resp.into_body().collect())
+            .await
+            .expect("pre-compressed HEAD body timed out")
+            .expect("pre-compressed HEAD body must not fail with PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
+        shutdown_server(cancel_tx, handle).await;
+    }
+
+    #[cfg(feature = "mem-cache")]
+    #[tokio::test]
+    async fn head_cached_file_returns_empty_body_without_protocol_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = tmp.path().join("mem_cache.toml");
+        std::fs::write(
+            &config_path,
+            "[advanced.memory-cache]\ncapacity = 100\nttl = 60\ntti = 30\nmax-file-size = 1024\n",
+        )
+        .unwrap();
+        let config_arg = config_path.to_str().unwrap();
+
+        let (port, cancel_tx, handle) = spawn_server(&["--http2", "--config-file", config_arg]);
+        wait_for_server(port).await;
+
+        let file_len = std::fs::metadata("tests/fixtures/public/index.htm")
+            .unwrap()
+            .len();
+
+        // Warm the in-memory cache via GET.
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("https://localhost:{port}/index.htm"))
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::time::timeout(TIMEOUT, https_send_http2_response(port, req))
+            .await
+            .expect("warm GET timed out");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = tokio::time::timeout(TIMEOUT, resp.into_body().collect())
+            .await
+            .expect("warm GET body timed out")
+            .expect("warm GET body failed");
+
+        // HEAD on the cached entry must return X-Cache: HIT and 0 body bytes.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("https://localhost:{port}/index.htm"))
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::time::timeout(TIMEOUT, https_send_http2_response(port, req))
+            .await
+            .expect("cached HEAD timed out");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["x-cache"], "HIT");
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        let body = tokio::time::timeout(TIMEOUT, resp.into_body().collect())
+            .await
+            .expect("cached HEAD body timed out")
+            .expect("cached HEAD body must not fail with PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
         shutdown_server(cancel_tx, handle).await;
     }
 }

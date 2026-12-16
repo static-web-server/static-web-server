@@ -753,7 +753,7 @@ mod tests {
         // Populate the cache with the zstd variant.
         serve_index(&root, Method::GET, &[(ACCEPT_ENCODING, "zstd")]).await;
 
-        let (status, headers, _) =
+        let (status, headers, body) =
             serve_index(&root, Method::HEAD, &[(ACCEPT_ENCODING, "zstd")]).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers["x-cache"], "HIT");
@@ -762,6 +762,7 @@ mod tests {
             headers[CONTENT_LENGTH],
             ZSTD_BODY.len().to_string().as_str()
         );
+        assert!(body.is_empty(), "HEAD cache hit must return empty body");
 
         // A range applies to the bytes of the cached variant.
         let (status, headers, body) = serve_index(
@@ -1025,5 +1026,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn cache_head_miss_and_hit_return_empty_body() {
+        init_cache_store();
+        let (_dir, root) = dirs_root(&[], &[("item.txt", b"hello cached world")]);
+        let mem_opts = MemCacheOpts::new(DEFAULT_MAX_FILE_SIZE);
+        let mem_opts_ref = &mem_opts;
+
+        let run = |method: Method, extra_headers: &[(&'static str, &str)]| {
+            let root = root.clone();
+            let extra: Vec<_> = extra_headers
+                .iter()
+                .map(|(k, v)| (*k, (*v).to_owned()))
+                .collect();
+            async move {
+                let mut headers = HeaderMap::new();
+                for (name, value) in &extra {
+                    headers.insert(
+                        HeaderName::from_static(name),
+                        value.parse().expect("valid header value"),
+                    );
+                }
+                let opts = HandleOpts {
+                    method: &method,
+                    headers: &headers,
+                    base_path: &root,
+                    uri_path: "/item.txt",
+                    uri_query: None,
+                    rewritten_from: None,
+                    memory_cache: Some(mem_opts_ref),
+                    #[cfg(feature = "directory-listing")]
+                    dir_listing: false,
+                    #[cfg(feature = "directory-listing")]
+                    dir_listing_order: 6,
+                    #[cfg(feature = "directory-listing")]
+                    dir_listing_format: &DirListFmt::Html,
+                    #[cfg(feature = "directory-listing-download")]
+                    dir_listing_download: &[],
+                    redirect_trailing_slash: true,
+                    compression_static: false,
+                    etag: true,
+                    include_hidden: true,
+                    follow_symlinks: true,
+                    index_files: &["index.html"],
+                };
+                let resp = static_files::handle(&opts).await.unwrap().resp;
+                let status = resp.status();
+                let resp_headers = resp.headers().clone();
+                let body = resp.into_body().collect().await.unwrap().to_bytes();
+                (status, resp_headers, body)
+            }
+        };
+
+        // 1. HEAD on a cache miss returns headers with 0 bytes and does not populate the cache.
+        let (status, miss_headers, body) = run(Method::HEAD, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(miss_headers.get("x-cache").is_none());
+        assert_eq!(miss_headers[CONTENT_LENGTH], "18");
+        assert!(body.is_empty());
+
+        // 2. Subsequent GET is still a cache miss, streams the full body, and populates the cache.
+        let (status, get_headers, body) = run(Method::GET, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(get_headers.get("x-cache").is_none());
+        assert_eq!(body.as_ref(), b"hello cached world");
+
+        // 3. HEAD on a cache hit returns X-Cache: HIT, matching headers, and 0 body bytes.
+        let (status, hit_headers, body) = run(Method::HEAD, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hit_headers["x-cache"], "HIT");
+        assert_eq!(hit_headers[CONTENT_LENGTH], get_headers[CONTENT_LENGTH]);
+        assert_eq!(hit_headers["content-type"], get_headers["content-type"]);
+        assert_eq!(hit_headers["etag"], get_headers["etag"]);
+        assert_eq!(hit_headers["accept-ranges"], get_headers["accept-ranges"]);
+        assert!(body.is_empty());
+
+        // 4. HEAD on a cache hit ignores `Range`, even an unsatisfiable one.
+        for range in ["bytes=0-4", "bytes=99-"] {
+            let (status, range_headers, body) = run(Method::HEAD, &[("range", range)]).await;
+            assert_eq!(status, StatusCode::OK, "{range}");
+            assert_eq!(range_headers, hit_headers, "{range}");
+            assert!(body.is_empty(), "{range}");
+        }
+
+        // 5. Conditional HEAD on a cache hit returns 304 with ETag and 0 body bytes.
+        let etag = hit_headers["etag"].to_str().unwrap().to_owned();
+        let (status, cond_headers, body) =
+            run(Method::HEAD, &[("if-none-match", etag.as_str())]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(cond_headers["x-cache"], "HIT");
+        assert_eq!(cond_headers["etag"], hit_headers["etag"]);
+        assert!(body.is_empty());
     }
 }

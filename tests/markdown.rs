@@ -138,8 +138,10 @@ pub mod tests {
                     res.headers().get("content-type"),
                     Some(&HeaderValue::from_static("text/markdown; charset=utf-8"))
                 );
-                // Should have Content-Length header
+                // Should have Content-Length header and an empty body
                 assert!(res.headers().get("content-length").is_some());
+                let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+                assert!(body_bytes.is_empty());
             }
             Err(err) => {
                 panic!("unexpected error: {err}")
@@ -359,8 +361,10 @@ pub mod tests {
                     res.headers().get("content-type"),
                     Some(&HeaderValue::from_static("text/html; charset=utf-8"))
                 );
-                // Should have Content-Length header
+                // Should have Content-Length header and an empty body
                 assert!(res.headers().get("content-length").is_some());
+                let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+                assert!(body_bytes.is_empty());
             }
             Err(err) => {
                 panic!("unexpected error: {err}")
@@ -417,8 +421,10 @@ pub mod tests {
                     res.headers().get("content-type"),
                     Some(&HeaderValue::from_static("text/html; charset=utf-8"))
                 );
-                // Should have Content-Length header
+                // Should have Content-Length header and an empty body
                 assert!(res.headers().get("content-length").is_some());
+                let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+                assert!(body_bytes.is_empty());
             }
             Err(err) => {
                 panic!("unexpected error: {err}")
