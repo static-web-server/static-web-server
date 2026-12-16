@@ -122,10 +122,6 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
         });
     }
 
-    if is_dir_listing {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
     let resp =
         reply::file_or_precompressed(opts, file_path, &metadata, precompressed_variant, file)?;
     Ok(StaticFileResponse::new(resp, resp_file_path))

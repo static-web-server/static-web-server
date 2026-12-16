@@ -648,18 +648,26 @@ pub mod tests {
         let secret = root.join("secret.txt");
         let compressed_orig = root.join("item.txt");
         let compressed_br = root.join("item.txt.br");
+        let index = root.join("docs/index.html");
 
         std::fs::write(&secret, b"top secret").unwrap();
         std::fs::write(&compressed_orig, b"plain").unwrap();
         std::fs::write(&compressed_br, b"compressed").unwrap();
-        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
-        std::fs::set_permissions(&compressed_br, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(&index, b"index").unwrap();
+        let unreadable = [&secret, &compressed_br, &index];
+        for path in unreadable {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let restore = || {
+            for path in unreadable {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+            }
+        };
 
         // Skip when running as root (or under capabilities where mode 000 stays readable).
         if std::fs::File::open(&secret).is_ok() {
-            let _ = std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644));
-            let _ =
-                std::fs::set_permissions(&compressed_br, std::fs::Permissions::from_mode(0o644));
+            restore();
             return;
         }
 
@@ -674,6 +682,7 @@ pub mod tests {
         for (uri, accept_encoding) in [
             ("http://localhost/secret.txt", None),
             ("http://localhost/item.txt", Some("br")),
+            ("http://localhost/docs/", None),
         ] {
             for method in [Method::GET, Method::HEAD] {
                 let mut req = Request::new(());
@@ -692,8 +701,40 @@ pub mod tests {
             }
         }
 
-        let _ = std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644));
-        let _ = std::fs::set_permissions(&compressed_br, std::fs::Permissions::from_mode(0o644));
+        restore();
+    }
+
+    /// Unix opens a directory like a file, so one named like an index file must not be served.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn head_on_directory_named_as_index_file_returns_404_matching_get() {
+        use http_body_util::BodyExt;
+        use static_web_server::settings::cli::General;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("docs/index.html")).unwrap();
+
+        for dir_listing in [false, true] {
+            let opts = fixture_settings("toml/handler_fixtures.toml");
+            let general = General {
+                root: root.clone(),
+                #[cfg(feature = "directory-listing")]
+                directory_listing: dir_listing,
+                ..opts.general
+            };
+            let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+            for method in [Method::GET, Method::HEAD] {
+                let mut req = Request::new(());
+                *req.method_mut() = method.clone();
+                *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+                let resp = handler.handle(&mut req, None).await.unwrap();
+                assert_eq!(resp.status(), 404, "{method} dir_listing={dir_listing}");
+                let body = resp.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(body.is_empty(), method.is_head(), "{method} body");
+            }
+        }
     }
 
     #[tokio::test]

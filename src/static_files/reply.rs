@@ -147,6 +147,10 @@ fn precompressed_reply(
 /// served, the existing handle is reused instead of re-opening the file. For
 /// `HEAD`, the file is still opened so permission and missing-file errors match
 /// `GET`, then dropped without seeking or streaming.
+///
+/// When a directory resolved to no index file, `meta` is still the directory's
+/// and `path` its index path: a missing one fails with `404`, an unreadable
+/// one with `403`, and one that is a directory itself with `404`.
 fn file_reply(
     opts: &HandleOpts<'_>,
     path: &Path,
@@ -174,6 +178,16 @@ fn file_reply(
         _ => File::open(open_path),
     };
     let file = file_result.map_err(|err| open_error_to_status(err, open_path))?;
+
+    // Unix opens a directory like a file, such as one named like an index file,
+    // but reading it fails
+    if meta.is_dir() {
+        tracing::debug!(
+            "directory can't be served as a file: {:?}",
+            open_path.display()
+        );
+        return Err(StatusCode::NOT_FOUND);
+    }
 
     let body = if opts.method.is_head() {
         drop(file);
