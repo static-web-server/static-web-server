@@ -154,16 +154,25 @@ impl ConnConfig {
         let header_timeout = self.idle_timeout;
         tokio::spawn(async move {
             let _slot = slot;
-            if let (Err(err), Some(timeout)) = (conn.await, header_timeout)
-                && err.is_timeout()
-            {
-                tracing::debug!(
-                    peer = peer.map(tracing::field::display),
-                    "closing connection: request header not received within {:?}",
-                    timeout
-                );
-            }
+            log_header_timeout(conn.await, header_timeout, peer);
         });
+    }
+}
+
+/// Log when Hyper's HTTP/1 header read timeout closes a connection from `peer`.
+fn log_header_timeout(
+    res: hyper::Result<()>,
+    header_timeout: Option<Duration>,
+    peer: Option<SocketAddr>,
+) {
+    if let (Err(err), Some(timeout)) = (res, header_timeout)
+        && err.is_timeout()
+    {
+        tracing::debug!(
+            peer = peer.map(tracing::field::display),
+            "closing connection: request header not received within {:?}",
+            timeout
+        );
     }
 }
 
