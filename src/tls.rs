@@ -27,7 +27,20 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::{Error as TlsError, ServerConfig};
+
+#[cfg(feature = "tls-fips")]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(tokio_rustls::rustls::crypto::default_fips_provider())
+}
+
+#[cfg(all(feature = "tls-ring", not(feature = "tls-fips")))]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    // rustls 0.23.48+ deprecates ring::default_provider(); older 0.23.x does not.
+    #[allow(deprecated)]
+    Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
+}
 
 /// Represents errors that can occur building the TlsConfig
 #[derive(Debug)]
@@ -159,7 +172,9 @@ impl TlsConfigBuilder {
             _ => TlsConfigError::InvalidIdentityPem,
         })?;
 
-        let mut config = ServerConfig::builder()
+        let mut config = ServerConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| TlsConfigError::Io(io::Error::other(err)))?
             .with_no_client_auth()
             .with_single_cert(cert, key)
             .map_err(TlsConfigError::InvalidKey)?;
@@ -427,6 +442,26 @@ mod tests {
         assert!(
             matches!(err, TlsConfigError::InvalidKey(_)),
             "expected InvalidKey error for mismatched cert/key, got: {err}"
+        );
+    }
+
+    #[test]
+    fn build_uses_explicit_crypto_provider_without_installing_global_default() {
+        let config = TlsConfigBuilder::new()
+            .cert_path("tests/tls/local.dev_cert.pkcs8.pem")
+            .key_path("tests/tls/local.dev_key.pkcs8.pem")
+            .build()
+            .unwrap();
+
+        assert!(
+            CryptoProvider::get_default().is_none(),
+            "building ServerConfig must pass an explicit provider instead of installing a process default"
+        );
+        assert_eq!(config.fips(), cfg!(feature = "tls-fips"));
+        assert!(!config.crypto_provider().cipher_suites.is_empty());
+        assert_eq!(
+            config.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
         );
     }
 

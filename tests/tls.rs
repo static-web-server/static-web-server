@@ -197,10 +197,23 @@ mod settings_tests {
 mod test_helpers {
     use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
     use std::sync::Arc;
+    use tokio_rustls::rustls::crypto::CryptoProvider;
     use tokio_rustls::rustls::{
         ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
         client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     };
+
+    #[cfg(feature = "tls-fips")]
+    fn crypto_provider() -> Arc<CryptoProvider> {
+        Arc::new(tokio_rustls::rustls::crypto::default_fips_provider())
+    }
+
+    #[cfg(all(feature = "tls-ring", not(feature = "tls-fips")))]
+    fn crypto_provider() -> Arc<CryptoProvider> {
+        // rustls 0.23.48+ deprecates ring::default_provider(); older 0.23.x does not.
+        #[allow(deprecated)]
+        Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
+    }
 
     /// Maximum time any single test operation is allowed to take.
     pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -296,7 +309,9 @@ mod test_helpers {
             }
         }
 
-        let mut cfg = ClientConfig::builder()
+        let mut cfg = ClientConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("safe default TLS protocol versions")
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerify))
             .with_no_client_auth();
