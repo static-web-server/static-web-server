@@ -12,7 +12,9 @@ use headers::{
     IfUnmodifiedSince, LastModified, Range,
 };
 use hyper::header::ETAG;
-use hyper::{Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
+
+use crate::exts::http::MethodExt;
 
 #[derive(Debug)]
 pub(crate) struct ConditionalHeaders {
@@ -25,13 +27,21 @@ pub(crate) struct ConditionalHeaders {
 }
 
 impl ConditionalHeaders {
-    pub(crate) fn new(headers: &HeaderMap<HeaderValue>) -> Self {
+    /// Reads the conditional request headers.
+    ///
+    /// `Range` and `If-Range` are read for `GET` only, the one method that
+    /// range handling is defined for (RFC 9110, section 14.2). Any other
+    /// method, such as `HEAD`, is answered as if they were not sent.
+    pub(crate) fn new(method: &Method, headers: &HeaderMap<HeaderValue>) -> Self {
         let if_modified_since = headers.typed_get::<IfModifiedSince>();
         let if_unmodified_since = headers.typed_get::<IfUnmodifiedSince>();
         let if_match = headers.typed_get::<IfMatch>();
         let if_none_match = headers.typed_get::<IfNoneMatch>();
-        let if_range = headers.typed_get::<IfRange>();
-        let range = headers.typed_get::<Range>();
+        let (if_range, range) = if method.is_get() {
+            (headers.typed_get::<IfRange>(), headers.typed_get::<Range>())
+        } else {
+            (None, None)
+        };
 
         Self {
             if_modified_since,
@@ -176,10 +186,10 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use headers::{
-        ETag, HeaderMap, HeaderMapExt, HeaderValue, IfMatch, IfModifiedSince, IfNoneMatch,
-        IfUnmodifiedSince, LastModified,
+        ETag, HeaderMap, HeaderMapExt, HeaderValue, IfMatch, IfModifiedSince, IfNoneMatch, IfRange,
+        IfUnmodifiedSince, LastModified, Range,
     };
-    use hyper::StatusCode;
+    use hyper::{Method, StatusCode};
 
     use super::{ConditionalBody, ConditionalHeaders, Validators};
 
@@ -208,7 +218,7 @@ mod tests {
     #[test]
     fn new_empty_headers_all_none() {
         let headers = HeaderMap::new();
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         assert!(cond.if_modified_since.is_none());
         assert!(cond.if_unmodified_since.is_none());
         assert!(cond.if_match.is_none());
@@ -218,12 +228,32 @@ mod tests {
     }
 
     #[test]
+    fn new_reads_range_and_if_range_for_get_only() {
+        let (etag, _) = weak_etag();
+        let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
+        headers.typed_insert(Range::bytes(0..10).unwrap());
+        headers.typed_insert(IfRange::etag(etag.clone()));
+        headers.typed_insert(IfNoneMatch::from(etag));
+
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
+        assert!(cond.range.is_some());
+        assert!(cond.if_range.is_some());
+
+        for method in [Method::HEAD, Method::OPTIONS, Method::POST] {
+            let cond = ConditionalHeaders::new(&method, &headers);
+            assert!(cond.range.is_none(), "{method}");
+            assert!(cond.if_range.is_none(), "{method}");
+            assert!(cond.if_none_match.is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn new_parses_if_modified_since() {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfModifiedSince::from(
             std::time::SystemTime::now() - Duration::from_secs(3600),
         ));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         assert!(cond.if_modified_since.is_some());
     }
 
@@ -231,7 +261,7 @@ mod tests {
     fn new_parses_if_unmodified_since() {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfUnmodifiedSince::from(std::time::SystemTime::now()));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         assert!(cond.if_unmodified_since.is_some());
     }
 
@@ -241,7 +271,7 @@ mod tests {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfNoneMatch::from(etag.clone()));
         headers.typed_insert(IfMatch::any());
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         assert!(cond.if_none_match.is_some());
         assert!(cond.if_match.is_some());
     }
@@ -249,7 +279,7 @@ mod tests {
     #[test]
     fn check_no_conditionals_returns_with_body() {
         let headers = HeaderMap::new();
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         match cond.check(Validators::default()) {
             ConditionalBody::WithBody(range) => assert!(range.is_none()),
             ConditionalBody::NoBody(_) => panic!("expected WithBody"),
@@ -261,7 +291,7 @@ mod tests {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         let client_since = SystemTime::now() - Duration::from_secs(1800);
         headers.typed_insert(IfModifiedSince::from(client_since));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let last_mod = make_last_modified(3600);
         match cond.check(validator_from_last_mod(Some(last_mod))) {
             ConditionalBody::NoBody(resp) => assert_eq!(resp.status(), StatusCode::NOT_MODIFIED),
@@ -274,7 +304,7 @@ mod tests {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         let client_since = SystemTime::now() - Duration::from_secs(7200);
         headers.typed_insert(IfModifiedSince::from(client_since));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let last_mod = make_last_modified(1800);
         match cond.check(validator_from_last_mod(Some(last_mod))) {
             ConditionalBody::WithBody(_) => {}
@@ -287,7 +317,7 @@ mod tests {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         let client_since = SystemTime::now() - Duration::from_secs(7200);
         headers.typed_insert(IfUnmodifiedSince::from(client_since));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let last_mod = make_last_modified(1800);
         match cond.check(validator_from_last_mod(Some(last_mod))) {
             ConditionalBody::NoBody(resp) => {
@@ -302,7 +332,7 @@ mod tests {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         let client_since = SystemTime::now() - Duration::from_secs(1800);
         headers.typed_insert(IfUnmodifiedSince::from(client_since));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let last_mod = make_last_modified(7200);
         match cond.check(validator_from_last_mod(Some(last_mod))) {
             ConditionalBody::WithBody(_) => {}
@@ -318,7 +348,7 @@ mod tests {
         let last_mod = make_last_modified(3600);
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfNoneMatch::from(etag.clone()));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: Some(last_mod),
             etag: Some(&etag),
@@ -340,7 +370,7 @@ mod tests {
         let (etag, etag_value) = weak_etag();
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfNoneMatch::any());
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: None,
             etag: Some(&etag),
@@ -358,7 +388,7 @@ mod tests {
         let cur_etag = "W/\"newer-1\"".parse::<ETag>().unwrap();
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfNoneMatch::from(other_etag()));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: None,
             etag: Some(&cur_etag),
@@ -382,7 +412,7 @@ mod tests {
         headers.typed_insert(IfModifiedSince::from(
             SystemTime::now() - Duration::from_secs(1800),
         ));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: Some(last_mod),
             etag: Some(&cur_etag),
@@ -402,7 +432,7 @@ mod tests {
         let (etag, etag_value) = weak_etag();
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfMatch::from(etag.clone()));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: None,
             etag: Some(&etag),
@@ -421,7 +451,7 @@ mod tests {
         let (etag, etag_value) = weak_etag();
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfMatch::any());
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: None,
             etag: Some(&etag),
@@ -437,7 +467,7 @@ mod tests {
     fn check_if_match_star_passes_even_without_etag() {
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfMatch::any());
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         match cond.check(Validators::default()) {
             ConditionalBody::WithBody(_) => {}
             ConditionalBody::NoBody(_) => panic!("If-Match: * must pass without an ETag"),
@@ -449,7 +479,7 @@ mod tests {
         let (etag, _) = weak_etag();
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfMatch::from(etag));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         // No ETag available: non-`*` If-Match must fail.
         match cond.check(Validators::default()) {
             ConditionalBody::NoBody(resp) => {
@@ -469,7 +499,7 @@ mod tests {
         headers.typed_insert(IfUnmodifiedSince::from(
             SystemTime::now() - Duration::from_secs(1800),
         ));
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: Some(last_mod),
             etag: Some(&etag),
@@ -488,7 +518,7 @@ mod tests {
         let (etag, etag_value) = weak_etag();
         let mut headers: HeaderMap<HeaderValue> = HeaderMap::new();
         headers.typed_insert(IfNoneMatch::any());
-        let cond = ConditionalHeaders::new(&headers);
+        let cond = ConditionalHeaders::new(&Method::GET, &headers);
         let v = Validators {
             last_modified: None,
             etag: Some(&etag),

@@ -154,4 +154,26 @@ mod tests {
             Some(StatusCode::IM_A_TEAPOT)
         );
     }
+
+    #[test]
+    fn test_maintenance_head_matches_get_headers_without_body() {
+        use http_body::Body as _;
+
+        let opts = RequestHandlerOpts {
+            maintenance_mode: true,
+            ..Default::default()
+        };
+        let respond = |method: &str| {
+            let mut req = make_request();
+            *req.method_mut() = method.parse().unwrap();
+            pre_process(&opts, &req).unwrap().unwrap()
+        };
+        let (get, head) = (respond("GET"), respond("HEAD"));
+
+        assert_eq!(head.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(head.headers(), get.headers());
+        assert!(head.headers().contains_key("content-length"));
+        assert!(!get.body().is_end_stream());
+        assert!(head.body().is_end_stream());
+    }
 }

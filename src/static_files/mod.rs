@@ -168,7 +168,12 @@ fn try_memory_cache(
         None => file_path,
     };
 
-    let result = cache::lookup(cache_path, opts.headers, opts.compression_static)?;
+    let result = cache::lookup(
+        cache_path,
+        opts.method,
+        opts.headers,
+        opts.compression_static,
+    )?;
     match result {
         Ok(resp) => {
             let resp_file_path = index_path.unwrap_or_else(|| file_path.to_path_buf());

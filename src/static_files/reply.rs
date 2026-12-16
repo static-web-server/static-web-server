@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 use crate::body::Body;
 use crate::conditional_headers::ConditionalHeaders;
 use crate::exts::headers::ContentCoding;
-use crate::exts::http::HTTP_SUPPORTED_METHODS;
+use crate::exts::http::{HTTP_SUPPORTED_METHODS, MethodExt};
 #[cfg(feature = "mem-cache")]
 use crate::mem_cache::cache::Representation;
-use crate::response::response_body;
+use crate::response::{FileBody, response_body};
 
 use super::opts::HandleOpts;
 
@@ -139,11 +139,18 @@ fn precompressed_reply(
     Ok(resp)
 }
 
-/// Opens `file_path` (or the `precompressed` variant when present), wires up
-/// conditional headers, and produces a streaming response body.
+/// Opens `path` (or the `precompressed` variant when present), wires up
+/// conditional headers, and builds a streaming body for `GET` or an empty body
+/// for `HEAD`.
 ///
 /// When `pre_opened` is `Some(file)` and no precompressed variant is being
-/// served, the existing handle is reused instead of re-opening the file.
+/// served, the existing handle is reused instead of re-opening the file. For
+/// `HEAD`, the file is still opened so permission and missing-file errors match
+/// `GET`, then dropped without seeking or streaming.
+///
+/// When a directory resolved to no index file, `meta` is still the directory's
+/// and `path` its index path: a missing one fails with `404`, an unreadable
+/// one with `403`, and one that is a directory itself with `404`.
 fn file_reply(
     opts: &HandleOpts<'_>,
     path: &Path,
@@ -151,7 +158,7 @@ fn file_reply(
     precompressed: Option<(PathBuf, ContentCoding)>,
     pre_opened: Option<File>,
 ) -> Result<Response<Body>, StatusCode> {
-    let conditionals = ConditionalHeaders::new(opts.headers);
+    let conditionals = ConditionalHeaders::new(opts.method, opts.headers);
     #[cfg(feature = "mem-cache")]
     let representation = Representation {
         content_encoding: precompressed
@@ -159,41 +166,52 @@ fn file_reply(
             .map_or(ContentCoding::IDENTITY, |(_, encoding)| *encoding),
         compression_static: opts.compression_static,
     };
-    let path_precompressed = precompressed.map(|(precomp_path, _)| precomp_path);
 
     // Reuse the pre-opened handle when serving the original file. For
-    // precompressed variants the open target differs, so the helper opens
-    // the precomp file itself (and the caller dropped `pre_opened`).
-    let file_result = match (path_precompressed.as_deref(), pre_opened) {
+    // precompressed variants the open target differs, so open the variant
+    // directly (the caller dropped `pre_opened`).
+    let open_path = precompressed
+        .as_ref()
+        .map_or(path, |(precomp_path, _)| precomp_path.as_path());
+    let file_result = match (&precompressed, pre_opened) {
         (None, Some(file)) => Ok(file),
-        (Some(precomp_path), _) => File::open(precomp_path),
-        (None, None) => File::open(path),
+        _ => File::open(open_path),
     };
-    let open_path: &Path = path_precompressed.as_deref().unwrap_or(path);
+    let file = file_result.map_err(|err| open_error_to_status(err, open_path))?;
 
-    match file_result {
-        Ok(file) => {
-            #[cfg(feature = "mem-cache")]
-            {
-                let _ = open_path;
-                response_body(
-                    file,
-                    path,
-                    meta,
-                    conditionals,
-                    opts.etag,
-                    opts.memory_cache,
-                    representation,
-                )
-            }
+    // Unix opens a directory like a file, such as one named like an index file,
+    // but reading it fails
+    if meta.is_dir() {
+        tracing::debug!(
+            "directory can't be served as a file: {:?}",
+            open_path.display()
+        );
+        return Err(StatusCode::NOT_FOUND);
+    }
 
-            #[cfg(not(feature = "mem-cache"))]
-            {
-                let _ = open_path;
-                response_body(file, path, meta, conditionals, opts.etag)
-            }
-        }
-        Err(err) => Err(open_error_to_status(err, path)),
+    let body = if opts.method.is_head() {
+        drop(file);
+        FileBody::HeadOnly
+    } else {
+        FileBody::Stream(file)
+    };
+
+    #[cfg(feature = "mem-cache")]
+    {
+        response_body(
+            body,
+            path,
+            meta,
+            conditionals,
+            opts.etag,
+            opts.memory_cache,
+            representation,
+        )
+    }
+
+    #[cfg(not(feature = "mem-cache"))]
+    {
+        response_body(body, path, meta, conditionals, opts.etag)
     }
 }
 

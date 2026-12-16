@@ -362,4 +362,412 @@ pub mod tests {
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert!(body.is_empty());
     }
+
+    /// Request header names and values.
+    type Headers<'a> = &'a [(&'static str, &'a str)];
+
+    async fn send(
+        handler: &static_web_server::handler::RequestHandler,
+        method: Method,
+        uri: &str,
+        headers: Headers<'_>,
+    ) -> hyper::Response<static_web_server::body::Body> {
+        let mut req = Request::new(());
+        *req.method_mut() = method;
+        *req.uri_mut() = format!("http://localhost{uri}").parse().unwrap();
+        for (name, value) in headers {
+            req.headers_mut()
+                .insert(*name, HeaderValue::from_str(value).unwrap());
+        }
+        handler.handle(&mut req, None).await.unwrap()
+    }
+
+    async fn assert_no_content(resp: hyper::Response<static_web_server::body::Body>, label: &str) {
+        use http_body::Body as _;
+        use http_body_util::BodyExt;
+
+        assert!(resp.body().is_end_stream(), "{label}");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty(), "{label}");
+    }
+
+    /// Serves `tests/fixtures/public` with CORS, security headers, custom headers, `ETag` and
+    /// pre-compressed variants, so every header step applies to a file response.
+    fn file_handler() -> static_web_server::handler::RequestHandler {
+        use static_web_server::settings::cli::General;
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            compression_static: true,
+            etag: true,
+            security_headers: true,
+            ..opts.general
+        };
+        let mut handler_opts = fixture_req_handler_opts(general, opts.advanced);
+        handler_opts.cors = static_web_server::cors::new("*", "", "");
+        fixture_req_handler(handler_opts)
+    }
+
+    /// `HEAD` gets the status and header fields of `GET` (RFC 9110, section 9.3.2) and no content.
+    #[tokio::test]
+    async fn head_matches_get_headers_without_body() {
+        let handler = file_handler();
+        let resp = send(&handler, Method::GET, "/index.htm", &[]).await;
+        let etag = resp.headers()["etag"].to_str().unwrap().to_owned();
+
+        // Request path, request headers, status, and a header the response must carry
+        let cases: [(&str, Headers<'_>, u16, &str); 5] = [
+            (
+                "/index.htm",
+                &[("origin", "https://example.com")],
+                200,
+                "access-control-allow-origin",
+            ),
+            (
+                "/index.htm",
+                &[("accept-encoding", "br")],
+                200,
+                "content-encoding",
+            ),
+            ("/index.htm", &[("if-none-match", &etag)], 304, "etag"),
+            (
+                "/index.htm",
+                &[("if-match", "\"does-not-match\"")],
+                412,
+                "x-content-type-options",
+            ),
+            ("/does-not-exist", &[], 404, "content-length"),
+        ];
+        for (uri, headers, status, header) in cases {
+            let label = format!("{uri} {headers:?}");
+            let get = send(&handler, Method::GET, uri, headers).await;
+            let head = send(&handler, Method::HEAD, uri, headers).await;
+
+            assert_eq!(get.status(), status, "GET {label}");
+            assert_eq!(head.status(), status, "HEAD {label}");
+            assert!(get.headers().contains_key(header), "{header} of {label}");
+            assert_eq!(head.headers(), get.headers(), "{label}");
+            assert_no_content(head, &label).await;
+        }
+    }
+
+    /// Range handling is defined for `GET` only (RFC 9110, section 14.2), so `HEAD` gets the
+    /// header fields of a `GET` without `Range`.
+    #[tokio::test]
+    async fn head_ignores_range() {
+        let handler = file_handler();
+
+        for accept_encoding in ["identity", "br"] {
+            let headers = [("accept-encoding", accept_encoding)];
+            let full = send(&handler, Method::GET, "/index.htm", &headers).await;
+            assert_eq!(full.status(), 200, "{accept_encoding}");
+
+            for (range, get_status) in [("bytes=0-9", 206), ("bytes=999999-", 416)] {
+                let label = format!("{accept_encoding} {range}");
+                let headers = [("accept-encoding", accept_encoding), ("range", range)];
+                let get = send(&handler, Method::GET, "/index.htm", &headers).await;
+                let head = send(&handler, Method::HEAD, "/index.htm", &headers).await;
+
+                assert_eq!(get.status(), get_status, "GET {label}");
+                assert_eq!(head.status(), 200, "HEAD {label}");
+                assert_eq!(head.headers(), full.headers(), "{label}");
+                assert_no_content(head, &label).await;
+            }
+        }
+    }
+
+    /// The fallback page replaces a `404` on `GET` only.
+    #[cfg(feature = "fallback-page")]
+    #[tokio::test]
+    async fn head_on_missing_path_gets_404_instead_of_fallback_page() {
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let mut handler_opts = fixture_req_handler_opts(opts.general, opts.advanced);
+        handler_opts.page_fallback = b"<html>fallback</html>".to_vec();
+        let handler = fixture_req_handler(handler_opts);
+
+        let get = send(&handler, Method::GET, "/missing-route", &[]).await;
+        assert_eq!(get.status(), 200);
+
+        let head = send(&handler, Method::HEAD, "/missing-route", &[]).await;
+        assert_eq!(head.status(), 404);
+        assert_no_content(head, "HEAD /missing-route").await;
+    }
+
+    #[tokio::test]
+    async fn head_on_directory_without_index_returns_404() {
+        use http_body_util::BodyExt;
+        use static_web_server::settings::cli::General;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("empty-dir")).unwrap();
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            root,
+            #[cfg(feature = "directory-listing")]
+            directory_listing: false,
+            ..opts.general
+        };
+        let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        for uri in ["http://localhost/", "http://localhost/empty-dir/"] {
+            for method in [Method::GET, Method::HEAD] {
+                let mut req = Request::new(());
+                *req.method_mut() = method.clone();
+                *req.uri_mut() = uri.parse().unwrap();
+                let resp = handler.handle(&mut req, None).await.unwrap();
+                assert_eq!(resp.status(), 404, "{method} {uri}");
+                if method.is_head() {
+                    let body = resp.into_body().collect().await.unwrap().to_bytes();
+                    assert!(body.is_empty(), "HEAD {uri} body must be empty");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn head_on_unreadable_file_returns_403_matching_get() {
+        use http_body_util::BodyExt;
+        use static_web_server::settings::cli::General;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let secret = root.join("secret.txt");
+        let compressed_orig = root.join("item.txt");
+        let compressed_br = root.join("item.txt.br");
+        let index = root.join("docs/index.html");
+
+        std::fs::write(&secret, b"top secret").unwrap();
+        std::fs::write(&compressed_orig, b"plain").unwrap();
+        std::fs::write(&compressed_br, b"compressed").unwrap();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(&index, b"index").unwrap();
+        let unreadable = [&secret, &compressed_br, &index];
+        for path in unreadable {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let restore = || {
+            for path in unreadable {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+            }
+        };
+
+        // Skip when running as root (or under capabilities where mode 000 stays readable).
+        if std::fs::File::open(&secret).is_ok() {
+            restore();
+            return;
+        }
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            root,
+            compression_static: true,
+            ..opts.general
+        };
+        let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        for (uri, accept_encoding) in [
+            ("http://localhost/secret.txt", None),
+            ("http://localhost/item.txt", Some("br")),
+            ("http://localhost/docs/", None),
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let mut req = Request::new(());
+                *req.method_mut() = method.clone();
+                *req.uri_mut() = uri.parse().unwrap();
+                if let Some(ae) = accept_encoding {
+                    req.headers_mut()
+                        .insert("accept-encoding", HeaderValue::from_static(ae));
+                }
+                let resp = handler.handle(&mut req, None).await.unwrap();
+                assert_eq!(resp.status(), 403, "{method} {uri}");
+                if method.is_head() {
+                    let body = resp.into_body().collect().await.unwrap().to_bytes();
+                    assert!(body.is_empty(), "HEAD {uri} body must be empty");
+                }
+            }
+        }
+
+        restore();
+    }
+
+    /// Unix opens a directory like a file, so one named like an index file must not be served.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn head_on_directory_named_as_index_file_returns_404_matching_get() {
+        use http_body_util::BodyExt;
+        use static_web_server::settings::cli::General;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("docs/index.html")).unwrap();
+
+        for dir_listing in [false, true] {
+            let opts = fixture_settings("toml/handler_fixtures.toml");
+            let general = General {
+                root: root.clone(),
+                #[cfg(feature = "directory-listing")]
+                directory_listing: dir_listing,
+                ..opts.general
+            };
+            let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+            for method in [Method::GET, Method::HEAD] {
+                let mut req = Request::new(());
+                *req.method_mut() = method.clone();
+                *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+                let resp = handler.handle(&mut req, None).await.unwrap();
+                assert_eq!(resp.status(), 404, "{method} dir_listing={dir_listing}");
+                let body = resp.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(body.is_empty(), method.is_head(), "{method} body");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn head_over_http2_returns_empty_body_without_protocol_error() {
+        use http_body_util::{BodyExt, Empty};
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+        use static_web_server::service::RouterService;
+        use static_web_server::settings::cli::General;
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            compression_static: true,
+            etag: true,
+            ..opts.general
+        };
+        #[cfg(feature = "mem-cache")]
+        let mut handler_opts = fixture_req_handler_opts(general, opts.advanced);
+        #[cfg(not(feature = "mem-cache"))]
+        let handler_opts = fixture_req_handler_opts(general, opts.advanced);
+        #[cfg(feature = "mem-cache")]
+        {
+            use static_web_server::settings::{Advanced, file::MemoryCache};
+            handler_opts
+                .advanced_opts
+                .get_or_insert_with(Advanced::default)
+                .memory_cache = Some(MemoryCache {
+                capacity: Some(100),
+                ttl: Some(60),
+                tti: Some(30),
+                max_file_size: Some(1024),
+            });
+            static_web_server::mem_cache::cache::init(&mut handler_opts).unwrap();
+        }
+        let router = RouterService::new(fixture_req_handler(handler_opts));
+        let svc = router.build(None);
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(server_io), svc)
+                .await
+        });
+
+        let (mut sender, client_conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(client_io))
+                .await
+                .expect("HTTP/2 handshake");
+        let client_task = tokio::spawn(client_conn);
+
+        let file_len = std::fs::metadata("tests/fixtures/public/index.htm")
+            .unwrap()
+            .len();
+        let br_len = std::fs::metadata("tests/fixtures/public/index.htm.br")
+            .unwrap()
+            .len();
+
+        // 1. Identity disk file HEAD over HTTP/2.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri("http://localhost/index.htm")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = sender.send_request(req).await.expect("identity HEAD");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("identity HEAD body must not trigger PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
+        // 2. HEAD with `Range` over HTTP/2, which is ignored.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri("http://localhost/index.htm")
+            .header("range", "bytes=0-9")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = sender.send_request(req).await.expect("range HEAD");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        assert!(resp.headers().get("content-range").is_none());
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("range HEAD body must not trigger PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
+        // 3. Pre-compressed variant HEAD over HTTP/2.
+        let req = Request::builder()
+            .method(Method::HEAD)
+            .uri("http://localhost/index.htm")
+            .header("accept-encoding", "br")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = sender.send_request(req).await.expect("precompressed HEAD");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-encoding"], "br");
+        assert_eq!(resp.headers()["content-length"], br_len.to_string());
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .expect("precompressed HEAD body must not trigger PROTOCOL_ERROR")
+            .to_bytes();
+        assert!(body.is_empty());
+
+        // 4. Memory-cache hit HEAD over HTTP/2.
+        #[cfg(feature = "mem-cache")]
+        {
+            let get_req = Request::builder()
+                .method(Method::GET)
+                .uri("http://localhost/index.htm")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap();
+            let get_resp = sender.send_request(get_req).await.expect("warm GET");
+            assert_eq!(get_resp.status(), 200);
+            let _ = get_resp.into_body().collect().await.unwrap();
+
+            let head_req = Request::builder()
+                .method(Method::HEAD)
+                .uri("http://localhost/index.htm")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap();
+            let head_resp = sender.send_request(head_req).await.expect("cached HEAD");
+            assert_eq!(head_resp.status(), 200);
+            assert_eq!(head_resp.headers()["x-cache"], "HIT");
+            assert_eq!(head_resp.headers()["content-length"], file_len.to_string());
+            let body = head_resp
+                .into_body()
+                .collect()
+                .await
+                .expect("cached HEAD body must not trigger PROTOCOL_ERROR")
+                .to_bytes();
+            assert!(body.is_empty());
+        }
+
+        drop(sender);
+        let _ = client_task.await;
+        let _ = server_task.await;
+    }
 }

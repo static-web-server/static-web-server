@@ -183,6 +183,7 @@ pub mod tests {
         assert_eq!(header(&resp, "content-type"), Some("image/avif"));
         assert_eq!(header(&resp, "content-length"), Some(len.as_str()));
         assert!(varies_on_accept(&resp));
+        assert!(body(resp).await.is_empty());
     }
 
     #[tokio::test]
@@ -277,6 +278,53 @@ pub mod tests {
 
         assert!(varies_on_accept(&resp));
         assert_serves(resp, "sws.png", "image/png").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn image_negotiation_unreadable_variant_falls_back_on_get_and_head() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let original = root.join("sws.png");
+        let variant = root.join("sws.png.webp");
+        std::fs::write(&original, fixture("sws.png")).unwrap();
+        std::fs::write(&variant, fixture("sws.png.webp")).unwrap();
+        std::fs::set_permissions(&variant, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Skip when running as root (where mode 000 stays readable).
+        if std::fs::File::open(&variant).is_ok() {
+            let _ = std::fs::set_permissions(&variant, std::fs::Permissions::from_mode(0o644));
+            return;
+        }
+
+        let opts = fixture_settings("toml/image_negotiation_enabled.toml");
+        let general = static_web_server::settings::cli::General {
+            root,
+            ..opts.general
+        };
+        let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        let get_resp = get(&handler, "/sws.png", CHROME).await;
+        assert!(varies_on_accept(&get_resp));
+        assert_serves(get_resp, "sws.png", "image/png").await;
+
+        let head_resp = send(
+            &handler,
+            Method::HEAD,
+            "/sws.png",
+            &[(hyper::header::ACCEPT, CHROME)],
+        )
+        .await;
+        let len = fixture("sws.png").len().to_string();
+        assert_eq!(head_resp.status(), 200);
+        assert_eq!(header(&head_resp, "content-type"), Some("image/png"));
+        assert_eq!(header(&head_resp, "content-length"), Some(len.as_str()));
+        assert!(varies_on_accept(&head_resp));
+        assert!(body(head_resp).await.is_empty());
+
+        let _ = std::fs::set_permissions(&variant, std::fs::Permissions::from_mode(0o644));
     }
 
     #[tokio::test]

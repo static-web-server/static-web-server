@@ -700,12 +700,14 @@ mod tests {
         assert_eq!(res.headers()["content-encoding"], "gzip");
         let etag = res.headers()["etag"].to_str().unwrap().to_owned();
 
-        for (name, value, status) in [
-            ("if-none-match", etag.as_str(), 304),
-            ("if-match", "\"x\"", 412),
-            ("range", "bytes=99999-", 416),
+        // `Range` is ignored on `HEAD`, which gets the `200` of the variant
+        let (get, head) = (hyper::Method::GET, hyper::Method::HEAD);
+        for (name, value, status, methods) in [
+            ("if-none-match", etag.as_str(), 304, &[&get, &head][..]),
+            ("if-match", "\"x\"", 412, &[&get, &head][..]),
+            ("range", "bytes=99999-", 416, &[&get][..]),
         ] {
-            for method in [hyper::Method::GET, hyper::Method::HEAD] {
+            for &method in methods {
                 let mut req = request(name, value);
                 *req.method_mut() = method.clone();
                 let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
