@@ -30,13 +30,17 @@ use tokio::net::TcpStream;
 use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::{Error as TlsError, ServerConfig};
 
+/// The crypto provider of the enabled `tls-*` feature, passed explicitly to every rustls config
+/// so that no process-wide default is installed.
 #[cfg(feature = "tls-fips")]
-fn crypto_provider() -> Arc<CryptoProvider> {
+pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
     Arc::new(tokio_rustls::rustls::crypto::default_fips_provider())
 }
 
+/// The crypto provider of the enabled `tls-*` feature, passed explicitly to every rustls config
+/// so that no process-wide default is installed.
 #[cfg(all(feature = "tls-ring", not(feature = "tls-fips")))]
-fn crypto_provider() -> Arc<CryptoProvider> {
+pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
     // rustls 0.23.48+ deprecates ring::default_provider(); older 0.23.x does not.
     #[allow(deprecated)]
     Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
