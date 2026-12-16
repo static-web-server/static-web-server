@@ -7,9 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.0.0-beta.6] - 2026-12-16
+
+This beta adds image format negotiation, CIDR networks in trusted proxies, custom headers for the fallback page and OpenTelemetry field names in request log lines, alongside HTTP/2 `HEAD` and ALPN fixes.
+
+### Added
+
+- **Image format negotiation.** Added `--image-negotiation` to serve `photo.jpg.avif` or `photo.jpg.webp` for a JPEG, PNG or GIF request when the client's `Accept` header names that format. Those image responses carry `Vary: Accept`. Off by default. ([#831](https://github.com/static-web-server/static-web-server/pull/831) by [@joseluisq](https://github.com/joseluisq))
+- **CIDR networks in trusted proxies.** `--trusted-proxies` accepts IPv4 and IPv6 CIDR networks such as `10.42.0.0/24` or `fd00::/64`, mixed with single addresses. A network with non-zero host bits fails at startup. In the library API, `trusted_proxies` now holds `TrustedProxy` values instead of `IpAddr`. ([#850](https://github.com/static-web-server/static-web-server/pull/850) by [@GabrielVarao](https://github.com/GabrielVarao))
+- **Custom headers for the fallback page.** When the fallback page answers a request, `[[advanced.headers]]` rules also match the page's path under the root, so `source = "**/*.html"` applies to client-side routes such as `/content/42/apply`. ([#838](https://github.com/static-web-server/static-web-server/pull/838) by [@Mahan-Imanian](https://github.com/Mahan-Imanian))
+
+### Changed
+
+- **Breaking:** **OpenTelemetry field names in request log lines.** The default JSON and `pretty` `response` line and the `error_page` warning now use `http.request.method`, `url.path`, `url.query`, `http.response.status_code`, `client.address` and `network.peer.address` instead of `method`, `uri`, `status`, `remote_addr`, `x_real_ip` and `real_remote_ip`. The `response` line adds `http.response.body.size`, `duration` and `user_agent.original`. Methods outside the semantic conventions are logged as `_OTHER`. IPv4 clients of a dual-stack listener are logged as `a.b.c.d` instead of `::ffff:a.b.c.d`, also in `--access-log-format`. ([#840](https://github.com/static-web-server/static-web-server/pull/840) by [@frenzzy](https://github.com/frenzzy))
+- **Breaking:** **Fallback page inside the root directory.** `--page-fallback` must resolve inside the root directory, after following `..` and symlinks, or SWS fails at startup. A path that doesn't exist still leaves the feature off. ([#837](https://github.com/static-web-server/static-web-server/pull/837) by [@Mahan-Imanian](https://github.com/Mahan-Imanian))
+- **Shared content negotiation.** Markdown and image negotiation share one variant lookup. Markdown debug log lines now start with `negotiation:` and use the `static_web_server::negotiation` target. ([#852](https://github.com/static-web-server/static-web-server/pull/852) by [@joseluisq](https://github.com/joseluisq))
+- **Dependency updates.** Updated several project dependencies. ([#859](https://github.com/static-web-server/static-web-server/pull/859) by [@joseluisq](https://github.com/joseluisq))
+
+### Fixed
+
+- **`HEAD` responses over HTTP/2.** `HEAD` responses no longer carry the file body, which HTTP/2 clients rejected with `PROTOCOL_ERROR`. `HEAD` ignores `Range` and gets the `200` headers of the whole file, and no longer counts toward `sws_http_response_bytes_total`. A directory named like an index file (`dir/index.html/`) answers `404`. ([#856](https://github.com/static-web-server/static-web-server/pull/856) by [@joseluisq](https://github.com/joseluisq))
+- **HTTP/1.1 on `--http2` listeners.** Clients that negotiate `http/1.1` through ALPN, or send no ALPN, now get HTTP/1.1 responses instead of a closed connection. HTTP/2 without ALPN (prior knowledge) is no longer accepted over TLS. ([#857](https://github.com/static-web-server/static-web-server/pull/857) by [@joseluisq](https://github.com/joseluisq))
+- **Builds with newer `rustls`.** SWS passes the crypto provider of the selected TLS feature to `rustls` explicitly, so builds against `rustls` 0.23.49 and later no longer fail on deprecation warnings. ([#858](https://github.com/static-web-server/static-web-server/pull/858) by [@joseluisq](https://github.com/joseluisq))
+
+For more details see the [v3.0.0-beta.6 milestone][v300beta6-milestone] and the full changelog [v3.0.0-beta.5...v3.0.0-beta.6][v300beta6-diff].
+
 ## [v3.0.0-beta.5] - 2026-11-28
 
 This beta adds W3C trace context to JSON log lines and shares one rule matcher between redirects, rewrites and custom headers, alongside trailing slash redirect and directory lookup fixes.
+
+### Security
+
+Published advisories, ordered by severity:
+
+- **Redirect and rewrite rules bypassed with an equivalent request path (Moderate).** Another spelling of a path, such as `//a/b`, `/a/./b` or `/a%2Fb`, skipped the rules for `/a/b` and got the file. [GHSA-g9v4-w3mr-5x24](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-g9v4-w3mr-5x24)
+- **Custom header rules skipped with an equivalent request path (Moderate).** Another spelling of a path, or another URL serving the same file, got the file without the headers of its `[[advanced.headers]]` rules. [GHSA-fxx3-grv2-2jq9](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fxx3-grv2-2jq9)
+- **Open redirect through redirect placeholders (Moderate).** A placeholder at the start of a redirect destination path, or before it, let the request choose the host of the `Location` header. [GHSA-4w6w-w4fp-c4rj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-4w6w-w4fp-c4rj)
+- **URL rules skipped for long request paths (Moderate).** Request paths longer than 8 KiB skipped every redirect and rewrite rule and were served as plain file requests. [GHSA-7pc4-pqgp-p457](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-7pc4-pqgp-p457)
 
 ### Added
 
@@ -40,7 +74,13 @@ For more details see the [v3.0.0-beta.5 milestone][v300beta5-milestone] and the 
 
 ## [v3.0.0-beta.4] - 2026-11-21
 
-This beta adds an option to keep the default `::` host IPv6-only, alongside CORS, HTTPS redirect shutdown and macOS file name fixes. It also includes a security fix. The related advisory will be published separately soon.
+This beta adds an option to keep the default `::` host IPv6-only, alongside CORS, HTTPS redirect shutdown and macOS file name fixes. It also includes a security fix.
+
+### Security
+
+Published advisory:
+
+- **Client-chosen address logged behind a trusted proxy (Low).** With `--log-forwarded-for` or `--log-x-real-ip`, a proxy that appends to these headers instead of overwriting them let the client choose the logged address. [GHSA-p6wf-jr4q-rhjj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-p6wf-jr4q-rhjj)
 
 ### Added
 
@@ -56,10 +96,6 @@ This beta adds an option to keep the default `::` host IPv6-only, alongside CORS
 - **HTTPS redirect shutdown on cancel.** Stopping SWS through a cancel signal, such as a Windows service stop, now also stops the `--https-redirect` listener. ([#820](https://github.com/static-web-server/static-web-server/pull/820) by [@joseluisq](https://github.com/joseluisq))
 - **Tilde names in another Unicode form on macOS.** Files with a `~` in their name, such as `café~.txt`, no longer return `404` when requested in another Unicode normalization form on APFS, HFS+ and FAT volumes. ([#828](https://github.com/static-web-server/static-web-server/pull/828) by [@joseluisq](https://github.com/joseluisq))
 - **Flaky tests.** Fixed timing-dependent failures in the idle timeout, connection limit and log capture tests, and checked that shutdown doesn't restart the idle timeout. ([#819](https://github.com/static-web-server/static-web-server/pull/819), [#825](https://github.com/static-web-server/static-web-server/pull/825), [#826](https://github.com/static-web-server/static-web-server/pull/826), [#827](https://github.com/static-web-server/static-web-server/pull/827) by [@joseluisq](https://github.com/joseluisq))
-
-### Security
-
-- **Proxy header logging hardening.** Hardened how the client address is read from the `X-Forwarded-For` and `X-Real-IP` headers for `--trusted-proxies`. Details will follow with the related advisory. (by [@joseluisq](https://github.com/joseluisq))
 
 For more details see the [v3.0.0-beta.4 milestone][v300beta4-milestone] and the full changelog [v3.0.0-beta.3...v3.0.0-beta.4][v300beta4-diff].
 
@@ -207,7 +243,8 @@ Visit our updated website at [static-web-server.net](https://static-web-server.n
 
 - **Markdown content negotiation security hardening.** Added security policies for the markdown content negotiation module in a similar way to the static files module. ([#719](https://github.com/static-web-server/static-web-server/pull/719))
 
-[unreleased]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.5...HEAD
+[unreleased]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.6...HEAD
+[v3.0.0-beta.6]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.5...v3.0.0-beta.6
 [v3.0.0-beta.5]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [v3.0.0-beta.4]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.3...v3.0.0-beta.4
 [v3.0.0-beta.3]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.2...v3.0.0-beta.3
@@ -221,3 +258,5 @@ Visit our updated website at [static-web-server.net](https://static-web-server.n
 [v300beta4-milestone]: https://github.com/static-web-server/static-web-server/milestone/46?closed=1
 [v300beta5-diff]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [v300beta5-milestone]: https://github.com/static-web-server/static-web-server/milestone/47?closed=1
+[v300beta6-diff]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.5...v3.0.0-beta.6
+[v300beta6-milestone]: https://github.com/static-web-server/static-web-server/milestone/48?closed=1
