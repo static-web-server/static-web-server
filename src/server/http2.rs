@@ -26,8 +26,71 @@ use super::{
     ConnConfig, ServerRunConfig, ShutdownCtx, TlsConfig, browser, log_header_timeout, redirect,
 };
 
-/// HTTP/2 graceful shutdown drain timeout in seconds.
-const HTTP2_DRAIN_TIMEOUT: u64 = 5;
+/// Time HTTP/2 connections get to finish once shutdown starts.
+const HTTP2_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Graceful shutdown of the connections of an `--http2` listener.
+///
+/// HTTP/1 and HTTP/2 connections are tracked apart, because only HTTP/2 ones need a drain timeout.
+struct Drain {
+    /// Cancels the TLS handshakes still in progress.
+    handshakes: watch::Sender<()>,
+    http1: GracefulShutdown,
+    http2: GracefulShutdown,
+}
+
+/// A connection's share of a [`Drain`]. [`Drain::shutdown`] waits until it's dropped.
+struct DrainWatcher {
+    handshake: watch::Receiver<()>,
+    http1: Watcher,
+    http2: Watcher,
+}
+
+impl Drain {
+    fn new() -> Self {
+        Self {
+            handshakes: watch::channel(()).0,
+            http1: GracefulShutdown::new(),
+            http2: GracefulShutdown::new(),
+        }
+    }
+
+    /// Create the watcher of a new connection.
+    ///
+    /// Call it from the task that calls [`Drain::shutdown`], before spawning the connection task,
+    /// so that a watcher is never created while shutdown starts.
+    fn watcher(&self) -> DrainWatcher {
+        DrainWatcher {
+            handshake: self.handshakes.subscribe(),
+            http1: self.http1.watcher(),
+            http2: self.http2.watcher(),
+        }
+    }
+
+    /// Shut down all connections and wait for them to finish.
+    ///
+    /// TLS handshakes are cancelled. HTTP/1 connections close once idle or after
+    /// the response in progress, as on the HTTP/1 listeners.
+    ///
+    /// HTTP/2 connections get [`HTTP2_DRAIN_TIMEOUT`]: Hyper keeps one open until the client
+    /// sends its preface or finishes its streams, which a client may never do.
+    async fn shutdown(self) {
+        let _ = self.handshakes.send(());
+
+        let http2 = async {
+            if tokio::time::timeout(HTTP2_DRAIN_TIMEOUT, self.http2.shutdown())
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "http2 graceful shutdown drain timed out after {:?}, forcing connection close",
+                    HTTP2_DRAIN_TIMEOUT
+                );
+            }
+        };
+        tokio::join!(self.http1.shutdown(), http2);
+    }
+}
 
 /// Application protocol selected by TLS ALPN (RFC 7301 §3.2 / RFC 9113 §3.3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,8 +135,7 @@ impl AlpnBuilders {
         stream: I,
         svc: S,
         peer: Option<SocketAddr>,
-        watcher: Watcher,
-        shutdown_rx: watch::Receiver<()>,
+        watcher: DrainWatcher,
     ) where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
         S: hyper::service::Service<
@@ -86,18 +148,30 @@ impl AlpnBuilders {
         B::Data: Send,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        let DrainWatcher {
+            handshake,
+            http1,
+            http2,
+        } = watcher;
         let idle_timeout = self.conn_cfg.idle_timeout;
         let Some(tls_stream) =
-            handshake_tls(&self.tls_acceptor, stream, peer, idle_timeout, shutdown_rx).await
+            handshake_tls(&self.tls_acceptor, stream, peer, idle_timeout, handshake).await
         else {
             return;
         };
 
         let proto = negotiated_protocol(tls_stream.get_ref().1.alpn_protocol());
         let io = self.conn_cfg.io(tls_stream, peer);
+        // The watcher of the other protocol is dropped first, or this connection would hold its drain.
         let res = match proto {
-            NegotiatedProtocol::Http2 => watcher.watch(self.http2.serve_connection(io, svc)).await,
-            NegotiatedProtocol::Http1 => watcher.watch(self.http1.serve_connection(io, svc)).await,
+            NegotiatedProtocol::Http2 => {
+                drop(http1);
+                http2.watch(self.http2.serve_connection(io, svc)).await
+            }
+            NegotiatedProtocol::Http1 => {
+                drop(http2);
+                http1.watch(self.http1.serve_connection(io, svc)).await
+            }
         };
         log_header_timeout(res, idle_timeout, peer);
     }
@@ -218,8 +292,7 @@ pub(super) async fn run<F: FnOnce()>(
     let http2_task = tokio::spawn({
         let router = router.clone();
         async move {
-            let graceful = GracefulShutdown::new();
-            let (shutdown_tx, _) = watch::channel(());
+            let drain = Drain::new();
             let builders = Arc::new(AlpnBuilders::new(tls_acceptor, &conn_cfg));
 
             #[cfg(unix)]
@@ -256,39 +329,17 @@ pub(super) async fn run<F: FnOnce()>(
                         }
                         let svc = router.build(Some(addr));
                         let builders = Arc::clone(&builders);
-                        let watcher = graceful.watcher();
-                        let shutdown_rx = shutdown_tx.subscribe();
+                        let watcher = drain.watcher();
                         tokio::spawn(async move {
                             let _slot = slot;
-                            builders
-                                .serve_stream(stream, svc, Some(addr), watcher, shutdown_rx)
-                                .await;
+                            builders.serve_stream(stream, svc, Some(addr), watcher).await;
                         });
                     }
                     _ = &mut shutdown => { break; }
                 }
             }
 
-            // Cancel in-progress TLS handshakes before draining established connections.
-            let _ = shutdown_tx.send(());
-
-            // HTTP/2 connections are persistent and clients may not close them
-            // promptly after receiving `GOAWAY`. Apply a fixed drain timeout so
-            // the server doesn't hang indefinitely waiting for idle connections.
-            // Specially on Windows due to its signal propagation as it sends
-            // a CTRL_C_EVENT only to processes attached to the same console.
-            if tokio::time::timeout(
-                Duration::from_secs(HTTP2_DRAIN_TIMEOUT),
-                graceful.shutdown(),
-            )
-            .await
-            .is_err()
-            {
-                tracing::warn!(
-                    "graceful shutdown drain timed out after {}s, forcing connection close",
-                    HTTP2_DRAIN_TIMEOUT
-                );
-            }
+            drain.shutdown().await;
             Ok::<_, crate::Error>(())
         }
     });
@@ -338,7 +389,9 @@ pub(super) async fn run<F: FnOnce()>(
 
 #[cfg(test)]
 mod tests {
-    use super::{AlpnBuilders, NegotiatedProtocol, negotiated_protocol};
+    use super::{
+        AlpnBuilders, Drain, HTTP2_DRAIN_TIMEOUT, NegotiatedProtocol, negotiated_protocol,
+    };
     use crate::server::ConnConfig;
     use crate::server::tests::capture_debug_logs;
     use crate::tls::{TlsConfigBuilder, crypto_provider};
@@ -346,13 +399,12 @@ mod tests {
     use http_body_util::Empty;
     use hyper::Request;
     use hyper_util::rt::{TokioExecutor, TokioIo};
-    use hyper_util::server::graceful::GracefulShutdown;
     use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
     use std::convert::Infallible;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-    use tokio::sync::watch;
+    use tokio::sync::Notify;
     use tokio_rustls::rustls::{
         ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
         client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -434,27 +486,33 @@ mod tests {
     /// Spawn a server-side `serve_stream` task wired to an in-memory duplex stream.
     fn spawn_duplex_server(
         conn_cfg: ConnConfig,
-    ) -> (
-        DuplexStream,
-        watch::Sender<()>,
-        GracefulShutdown,
-        tokio::task::JoinHandle<()>,
-    ) {
+    ) -> (DuplexStream, Drain, tokio::task::JoinHandle<()>) {
+        spawn_held_duplex_server(conn_cfg, None)
+    }
+
+    /// Like [`spawn_duplex_server`], but each response waits for a `release` notification.
+    fn spawn_held_duplex_server(
+        conn_cfg: ConnConfig,
+        release: Option<Arc<Notify>>,
+    ) -> (DuplexStream, Drain, tokio::task::JoinHandle<()>) {
         let builders = alpn_builders(&conn_cfg);
-        let graceful = GracefulShutdown::new();
-        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let drain = Drain::new();
         let (client, server) = tokio::io::duplex(64 * 1024);
         let peer = "192.0.2.1:4321".parse().ok();
-        let svc = hyper::service::service_fn(|_req| async {
-            Ok::<_, Infallible>(hyper::Response::new(crate::body::empty()))
+        let svc = hyper::service::service_fn(move |_req| {
+            let release = release.clone();
+            async move {
+                if let Some(release) = release {
+                    release.notified().await;
+                }
+                Ok::<_, Infallible>(hyper::Response::new(crate::body::empty()))
+            }
         });
-        let watcher = graceful.watcher();
+        let watcher = drain.watcher();
         let task = tokio::spawn(async move {
-            builders
-                .serve_stream(server, svc, peer, watcher, shutdown_rx)
-                .await;
+            builders.serve_stream(server, svc, peer, watcher).await;
         });
-        (client, shutdown_tx, graceful, task)
+        (client, drain, task)
     }
 
     async fn tls_handshake_duplex(
@@ -486,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn alpn_http1_or_none_serves_http1_request() {
         for alpn in [&["http/1.1"][..], &[][..]] {
-            let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+            let (client, drain, task) = spawn_duplex_server(ConnConfig::default());
             let tls_stream = tls_handshake_duplex(client, alpn).await;
             assert_eq!(
                 tls_stream.get_ref().1.alpn_protocol(),
@@ -511,8 +569,7 @@ mod tests {
 
             drop(sender);
             let _ = conn.await;
-            let _ = shutdown_tx.send(());
-            graceful.shutdown().await;
+            drain.shutdown().await;
             task.await.unwrap();
         }
     }
@@ -520,7 +577,7 @@ mod tests {
     #[tokio::test]
     async fn alpn_h2_serves_http2_request() {
         for alpn in [&["h2"][..], &["h2", "http/1.1"][..]] {
-            let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+            let (client, drain, task) = spawn_duplex_server(ConnConfig::default());
             let tls_stream = tls_handshake_duplex(client, alpn).await;
             assert_eq!(
                 tls_stream.get_ref().1.alpn_protocol(),
@@ -546,8 +603,7 @@ mod tests {
 
             drop(sender);
             let _ = conn.await;
-            let _ = shutdown_tx.send(());
-            graceful.shutdown().await;
+            drain.shutdown().await;
             task.await.unwrap();
         }
     }
@@ -578,7 +634,7 @@ mod tests {
                 max_header_size: limit as u32,
                 ..ConnConfig::default()
             };
-            let (client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+            let (client, drain, task) = spawn_duplex_server(conn_cfg);
             let mut tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
             tls_stream
                 .write_all(&build_head(limit, complete))
@@ -603,8 +659,7 @@ mod tests {
             assert_eq!(status, expected, "complete={complete}");
 
             drop(tls_stream);
-            let _ = shutdown_tx.send(());
-            graceful.shutdown().await;
+            drain.shutdown().await;
             task.await.unwrap();
         }
     }
@@ -617,7 +672,7 @@ mod tests {
             idle_timeout: Some(timeout),
             ..ConnConfig::default()
         };
-        let (client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+        let (client, drain, task) = spawn_duplex_server(conn_cfg);
         let mut tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
 
         let mut buf = [0u8; 1024];
@@ -631,8 +686,7 @@ mod tests {
         while tls_stream.read(&mut buf).await.is_ok_and(|n| n > 0) {}
 
         task.await.unwrap();
-        let _ = shutdown_tx.send(());
-        graceful.shutdown().await;
+        drain.shutdown().await;
 
         let lines = logs.lines("closing connection");
         assert_eq!(lines.len(), 1, "expected one log line, got: {lines:?}");
@@ -645,7 +699,7 @@ mod tests {
 
     #[tokio::test]
     async fn alpn_http1_rejects_http2_preface() {
-        let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+        let (client, drain, task) = spawn_duplex_server(ConnConfig::default());
         let tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
         assert_eq!(
             tls_stream.get_ref().1.alpn_protocol(),
@@ -671,8 +725,7 @@ mod tests {
         );
 
         drop(sender);
-        let _ = shutdown_tx.send(());
-        graceful.shutdown().await;
+        drain.shutdown().await;
         task.await.unwrap();
     }
 
@@ -683,7 +736,7 @@ mod tests {
             idle_timeout: Some(Duration::from_millis(150)),
             ..ConnConfig::default()
         };
-        let (mut client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+        let (mut client, drain, task) = spawn_duplex_server(conn_cfg);
 
         // Client never starts the TLS handshake.
         let mut buf = [0u8; 16];
@@ -696,8 +749,7 @@ mod tests {
         );
 
         task.await.unwrap();
-        let _ = shutdown_tx.send(());
-        graceful.shutdown().await;
+        drain.shutdown().await;
 
         let lines = logs.lines("closing connection");
         assert_eq!(lines.len(), 1, "expected one log line, got: {lines:?}");
@@ -715,18 +767,92 @@ mod tests {
             idle_timeout: Some(Duration::from_secs(30)),
             ..ConnConfig::default()
         };
-        let (_client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+        let (_client, drain, task) = spawn_duplex_server(conn_cfg);
 
         // Yield once so the spawned task enters `handshake_tls`.
         tokio::task::yield_now().await;
-        let _ = shutdown_tx.send(());
 
-        tokio::time::timeout(Duration::from_secs(2), graceful.shutdown())
+        tokio::time::timeout(Duration::from_secs(2), drain.shutdown())
             .await
             .expect("pending TLS handshake blocked graceful shutdown");
         tokio::time::timeout(Duration::from_secs(2), task)
             .await
             .expect("handshake task did not exit on shutdown")
             .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_http1_response_in_progress() {
+        let (logs, _guard) = capture_debug_logs();
+        let release = Arc::new(Notify::new());
+        let (client, drain, task) =
+            spawn_held_duplex_server(ConnConfig::default(), Some(release.clone()));
+        let tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
+            .await
+            .expect("HTTP/1 handshake");
+        tokio::spawn(conn);
+
+        let req = Request::builder()
+            .uri("/index.htm")
+            .header("host", "localhost")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::spawn(sender.send_request(req));
+        // The paused clock only advances once the request waits in the service.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let shutdown = tokio::spawn(drain.shutdown());
+        tokio::time::sleep(HTTP2_DRAIN_TIMEOUT * 2).await;
+        assert!(
+            !shutdown.is_finished(),
+            "shutdown did not wait for the HTTP/1 response in progress"
+        );
+
+        release.notify_one();
+        let resp = resp.await.unwrap().expect("HTTP/1 response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        shutdown.await.unwrap();
+        task.await.unwrap();
+
+        // An HTTP/1 connection must not hold the HTTP/2 drain until its timeout.
+        let lines = logs.lines("drain timed out");
+        assert!(lines.is_empty(), "unexpected log lines: {lines:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_for_http2_only_until_drain_timeout() {
+        let release = Arc::new(Notify::new());
+        let (client, drain, task) =
+            spawn_held_duplex_server(ConnConfig::default(), Some(release.clone()));
+        let tls_stream = tls_handshake_duplex(client, &["h2"]).await;
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls_stream))
+                .await
+                .expect("HTTP/2 handshake");
+        tokio::spawn(conn);
+
+        let req = Request::builder()
+            .uri("https://localhost/index.htm")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = tokio::spawn(sender.send_request(req));
+        // The paused clock only advances once the request waits in the service.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let started = tokio::time::Instant::now();
+        drain.shutdown().await;
+        let waited = started.elapsed();
+        assert!(
+            waited >= HTTP2_DRAIN_TIMEOUT && waited < HTTP2_DRAIN_TIMEOUT * 2,
+            "shutdown waited {waited:?} for the HTTP/2 response in progress"
+        );
+        assert!(!task.is_finished());
+
+        release.notify_one();
+        let resp = resp.await.unwrap().expect("HTTP/2 response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        drop(sender);
+        task.await.unwrap();
     }
 }
