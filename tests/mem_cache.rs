@@ -1103,13 +1103,13 @@ mod tests {
         assert_eq!(hit_headers["accept-ranges"], get_headers["accept-ranges"]);
         assert!(body.is_empty());
 
-        // 4. HEAD range request on a cache hit returns 206 with Content-Range and 0 body bytes.
-        let (status, range_headers, body) = run(Method::HEAD, &[("range", "bytes=0-4")]).await;
-        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
-        assert_eq!(range_headers["x-cache"], "HIT");
-        assert_eq!(range_headers[CONTENT_RANGE], "bytes 0-4/18");
-        assert_eq!(range_headers[CONTENT_LENGTH], "5");
-        assert!(body.is_empty());
+        // 4. HEAD on a cache hit ignores `Range`, even an unsatisfiable one.
+        for range in ["bytes=0-4", "bytes=99-"] {
+            let (status, range_headers, body) = run(Method::HEAD, &[("range", range)]).await;
+            assert_eq!(status, StatusCode::OK, "{range}");
+            assert_eq!(range_headers, hit_headers, "{range}");
+            assert!(body.is_empty(), "{range}");
+        }
 
         // 5. Conditional HEAD on a cache hit returns 304 with ETag and 0 body bytes.
         let etag = hit_headers["etag"].to_str().unwrap().to_owned();

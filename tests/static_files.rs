@@ -54,6 +54,17 @@ mod tests {
         Method::TRACE,
     ];
 
+    /// Asserts that `res` is the `200` reply to a `HEAD` for the whole file of content `buf`:
+    /// range handling is defined for `GET` only (RFC 9110, section 14.2).
+    async fn assert_range_ignored(res: hyper::Response<static_web_server::body::Body>, buf: &[u8]) {
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers()["content-length"], buf.len().to_string());
+        assert_eq!(res.headers()["accept-ranges"], "bytes");
+        assert_eq!(res.headers().get("content-range"), None);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty());
+    }
+
     #[tokio::test]
     async fn handle_file() {
         let result = static_files::handle(&HandleOpts {
@@ -1038,6 +1049,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1050,11 +1065,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert_eq!(body, &buf[..=0]);
-                    }
+                    assert_eq!(body, &buf[..=0]);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1101,6 +1112,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1113,11 +1128,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert_eq!(body, &buf[100..=200]);
-                    }
+                    assert_eq!(body, &buf[100..=200]);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1164,6 +1175,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1176,11 +1191,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert!(body.len() > 400);
-                    }
+                    assert!(body.len() > 400);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1277,6 +1288,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1292,11 +1307,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert_eq!(body, &buf[100..]);
-                    }
+                    assert_eq!(body, &buf[100..]);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1343,6 +1354,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1355,11 +1370,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert_eq!(body, &buf[buf.len() - 100..]);
-                    }
+                    assert_eq!(body, &buf[buf.len() - 100..]);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1406,6 +1417,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 416);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1465,6 +1480,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 416);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1527,6 +1546,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 200);
                     assert!(res.headers().get("content-length").is_some());
                     let body = res
@@ -1535,11 +1558,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert!(body.len() > 500);
-                    }
+                    assert!(body.len() > 500);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1583,6 +1602,11 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        let buf = fs::read(root_dir().join("index.htm")).unwrap();
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 416);
                 }
                 Err(_) => {
@@ -1631,6 +1655,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1646,11 +1674,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert_eq!(body, &buf[100..=buf.len() - 1]);
-                    }
+                    assert_eq!(body, &buf[100..=buf.len() - 1]);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1701,6 +1725,10 @@ mod tests {
             {
                 Ok(result) => {
                     let res = result.resp;
+                    if method.is_head() {
+                        assert_range_ignored(res, &buf).await;
+                        continue;
+                    }
                     assert_eq!(res.status(), 206);
                     assert_eq!(
                         res.headers()["content-range"],
@@ -1716,11 +1744,7 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    if method.is_head() {
-                        assert!(body.is_empty());
-                    } else {
-                        assert_eq!(body, &buf[100..=buf.len() - 1]);
-                    }
+                    assert_eq!(body, &buf[100..=buf.len() - 1]);
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")

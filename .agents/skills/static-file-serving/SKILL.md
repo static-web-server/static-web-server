@@ -67,7 +67,7 @@ Both arrays in `control_headers.rs` must stay sorted (`binary_search`). Override
 
 ## Byte Ranges (`response/range.rs`)
 
-`Range: bytes=` → 206 with `Content-Range`; unsatisfiable → 416. Partial responses are never dynamically compressed.
+`Range: bytes=` → 206 with `Content-Range`; unsatisfiable → 416. Partial responses are never dynamically compressed. `Range` and `If-Range` are read for `GET` only (RFC 9110, section 14.2): `HEAD` gets the 200 headers of the whole file.
 
 ## Memory Cache (`[advanced.memory-cache]`, `mem-cache` feature)
 

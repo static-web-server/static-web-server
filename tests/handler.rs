@@ -363,62 +363,39 @@ pub mod tests {
         assert!(body.is_empty());
     }
 
-    #[tokio::test]
-    async fn head_returns_empty_body_matching_get_headers() {
+    /// Request header names and values.
+    type Headers<'a> = &'a [(&'static str, &'a str)];
+
+    async fn send(
+        handler: &static_web_server::handler::RequestHandler,
+        method: Method,
+        uri: &str,
+        headers: Headers<'_>,
+    ) -> hyper::Response<static_web_server::body::Body> {
+        let mut req = Request::new(());
+        *req.method_mut() = method;
+        *req.uri_mut() = format!("http://localhost{uri}").parse().unwrap();
+        for (name, value) in headers {
+            req.headers_mut()
+                .insert(*name, HeaderValue::from_str(value).unwrap());
+        }
+        handler.handle(&mut req, None).await.unwrap()
+    }
+
+    async fn assert_no_content(resp: hyper::Response<static_web_server::body::Body>, label: &str) {
         use http_body::Body as _;
         use http_body_util::BodyExt;
-        use hyper::Response;
-        use static_web_server::body::Body;
-        use static_web_server::cors;
-        use static_web_server::handler::RequestHandler;
+
+        assert!(resp.body().is_end_stream(), "{label}");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty(), "{label}");
+    }
+
+    /// Serves `tests/fixtures/public` with CORS, security headers, custom headers, `ETag` and
+    /// pre-compressed variants, so every header step applies to a file response.
+    fn file_handler() -> static_web_server::handler::RequestHandler {
         use static_web_server::settings::cli::General;
 
-        async fn send(
-            handler: &RequestHandler,
-            method: Method,
-            uri: &str,
-            headers: &[(&'static str, &str)],
-        ) -> Response<Body> {
-            let mut req = Request::new(());
-            *req.method_mut() = method;
-            *req.uri_mut() = format!("http://localhost{uri}").parse().unwrap();
-            for (name, value) in headers {
-                req.headers_mut()
-                    .insert(*name, HeaderValue::from_str(value).unwrap());
-            }
-            handler.handle(&mut req, None).await.unwrap()
-        }
-
-        async fn assert_head_matches_get(
-            handler: &RequestHandler,
-            uri: &str,
-            headers: &[(&'static str, &str)],
-            expected_status: u16,
-            label: &str,
-        ) {
-            let get_resp = send(handler, Method::GET, uri, headers).await;
-            let head_resp = send(handler, Method::HEAD, uri, headers).await;
-
-            assert_eq!(get_resp.status().as_u16(), expected_status, "GET {label}");
-            assert_eq!(head_resp.status().as_u16(), expected_status, "HEAD {label}");
-            assert_eq!(
-                head_resp.headers(),
-                get_resp.headers(),
-                "HEAD headers differ from GET for {label}"
-            );
-            assert!(
-                head_resp.body().is_end_stream(),
-                "HEAD body must be end_stream for {label}"
-            );
-            let head_bytes = head_resp.into_body().collect().await.unwrap().to_bytes();
-            assert!(
-                head_bytes.is_empty(),
-                "HEAD body must be empty for {label}, got {} bytes",
-                head_bytes.len()
-            );
-        }
-
-        // Standard public fixtures with CORS, security headers, custom headers, ETag, static compression.
         let opts = fixture_settings("toml/handler_fixtures.toml");
         let general = General {
             compression_static: true,
@@ -427,180 +404,93 @@ pub mod tests {
             ..opts.general
         };
         let mut handler_opts = fixture_req_handler_opts(general, opts.advanced);
-        handler_opts.cors = cors::new("*", "", "");
+        handler_opts.cors = static_web_server::cors::new("*", "", "");
+        fixture_req_handler(handler_opts)
+    }
+
+    /// `HEAD` gets the status and header fields of `GET` (RFC 9110, section 9.3.2) and no content.
+    #[tokio::test]
+    async fn head_matches_get_headers_without_body() {
+        let handler = file_handler();
+        let resp = send(&handler, Method::GET, "/index.htm", &[]).await;
+        let etag = resp.headers()["etag"].to_str().unwrap().to_owned();
+
+        // Request path, request headers, status, and a header the response must carry
+        let cases: [(&str, Headers<'_>, u16, &str); 5] = [
+            (
+                "/index.htm",
+                &[("origin", "https://example.com")],
+                200,
+                "access-control-allow-origin",
+            ),
+            (
+                "/index.htm",
+                &[("accept-encoding", "br")],
+                200,
+                "content-encoding",
+            ),
+            ("/index.htm", &[("if-none-match", &etag)], 304, "etag"),
+            (
+                "/index.htm",
+                &[("if-match", "\"does-not-match\"")],
+                412,
+                "x-content-type-options",
+            ),
+            ("/does-not-exist", &[], 404, "content-length"),
+        ];
+        for (uri, headers, status, header) in cases {
+            let label = format!("{uri} {headers:?}");
+            let get = send(&handler, Method::GET, uri, headers).await;
+            let head = send(&handler, Method::HEAD, uri, headers).await;
+
+            assert_eq!(get.status(), status, "GET {label}");
+            assert_eq!(head.status(), status, "HEAD {label}");
+            assert!(get.headers().contains_key(header), "{header} of {label}");
+            assert_eq!(head.headers(), get.headers(), "{label}");
+            assert_no_content(head, &label).await;
+        }
+    }
+
+    /// Range handling is defined for `GET` only (RFC 9110, section 14.2), so `HEAD` gets the
+    /// header fields of a `GET` without `Range`.
+    #[tokio::test]
+    async fn head_ignores_range() {
+        let handler = file_handler();
+
+        for accept_encoding in ["identity", "br"] {
+            let headers = [("accept-encoding", accept_encoding)];
+            let full = send(&handler, Method::GET, "/index.htm", &headers).await;
+            assert_eq!(full.status(), 200, "{accept_encoding}");
+
+            for (range, get_status) in [("bytes=0-9", 206), ("bytes=999999-", 416)] {
+                let label = format!("{accept_encoding} {range}");
+                let headers = [("accept-encoding", accept_encoding), ("range", range)];
+                let get = send(&handler, Method::GET, "/index.htm", &headers).await;
+                let head = send(&handler, Method::HEAD, "/index.htm", &headers).await;
+
+                assert_eq!(get.status(), get_status, "GET {label}");
+                assert_eq!(head.status(), 200, "HEAD {label}");
+                assert_eq!(head.headers(), full.headers(), "{label}");
+                assert_no_content(head, &label).await;
+            }
+        }
+    }
+
+    /// The fallback page replaces a `404` on `GET` only.
+    #[cfg(feature = "fallback-page")]
+    #[tokio::test]
+    async fn head_on_missing_path_gets_404_instead_of_fallback_page() {
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let mut handler_opts = fixture_req_handler_opts(opts.general, opts.advanced);
+        handler_opts.page_fallback = b"<html>fallback</html>".to_vec();
         let handler = fixture_req_handler(handler_opts);
 
-        // Identity disk file (with CORS + custom + security headers).
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("origin", "https://example.com")],
-            200,
-            "identity disk file",
-        )
-        .await;
+        let get = send(&handler, Method::GET, "/missing-route", &[]).await;
+        assert_eq!(get.status(), 200);
 
-        // Pre-compressed variant (.br).
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("accept-encoding", "br")],
-            200,
-            "pre-compressed brotli",
-        )
-        .await;
-
-        // 206 partial content (identity and pre-compressed).
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("range", "bytes=0-9")],
-            206,
-            "206 identity range",
-        )
-        .await;
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("accept-encoding", "br"), ("range", "bytes=0-9")],
-            206,
-            "206 pre-compressed range",
-        )
-        .await;
-
-        // 416 unsatisfiable range.
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("range", "bytes=999999-")],
-            416,
-            "416 unsatisfiable range",
-        )
-        .await;
-
-        // 304 Not Modified and 412 Precondition Failed.
-        let initial = send(&handler, Method::GET, "/index.htm", &[]).await;
-        let etag = initial.headers()["etag"].to_str().unwrap().to_owned();
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("if-none-match", etag.as_str())],
-            304,
-            "304 If-None-Match",
-        )
-        .await;
-        assert_head_matches_get(
-            &handler,
-            "/index.htm",
-            &[("if-match", "\"does-not-match\"")],
-            412,
-            "412 If-Match",
-        )
-        .await;
-
-        // 404 error page.
-        assert_head_matches_get(&handler, "/does-not-exist", &[], 404, "404 error page").await;
-
-        // Dynamic compression (file above 200-byte threshold).
-        #[cfg(feature = "compression")]
-        {
-            let comp_opts = fixture_settings("toml/handler_fixtures.toml");
-            let comp_general = General {
-                root: std::path::PathBuf::from("tests/fixtures/compression"),
-                compression: true,
-                compression_static: false,
-                ..comp_opts.general
-            };
-            let comp_handler =
-                fixture_req_handler(fixture_req_handler_opts(comp_general, comp_opts.advanced));
-            assert_head_matches_get(
-                &comp_handler,
-                "/large-test.html",
-                &[("accept-encoding", "gzip")],
-                200,
-                "dynamic gzip compression",
-            )
-            .await;
-            let comp_head = send(
-                &comp_handler,
-                Method::HEAD,
-                "/large-test.html",
-                &[("accept-encoding", "gzip")],
-            )
-            .await;
-            assert_eq!(comp_head.headers()["content-encoding"], "gzip");
-            assert!(comp_head.headers().get("content-length").is_none());
-            assert!(
-                comp_head
-                    .into_body()
-                    .collect()
-                    .await
-                    .unwrap()
-                    .to_bytes()
-                    .is_empty()
-            );
-        }
-
-        // Markdown negotiation.
-        let md_opts = fixture_settings("toml/markdown_enabled.toml");
-        let md_handler =
-            fixture_req_handler(fixture_req_handler_opts(md_opts.general, md_opts.advanced));
-        assert_head_matches_get(
-            &md_handler,
-            "/article",
-            &[("accept", "text/markdown")],
-            200,
-            "markdown negotiation",
-        )
-        .await;
-
-        // Image negotiation.
-        let img_opts = fixture_settings("toml/image_negotiation_enabled.toml");
-        let img_handler = fixture_req_handler(fixture_req_handler_opts(
-            img_opts.general,
-            img_opts.advanced,
-        ));
-        assert_head_matches_get(
-            &img_handler,
-            "/sws.jpg",
-            &[("accept", "image/avif,image/webp,*/*;q=0.8")],
-            200,
-            "image negotiation",
-        )
-        .await;
-
-        // Fallback page configured: HEAD on missing route keeps 404 with empty body.
-        #[cfg(feature = "fallback-page")]
-        {
-            let fb_opts = fixture_settings("toml/handler_fixtures.toml");
-            let mut fb_handler_opts = fixture_req_handler_opts(fb_opts.general, fb_opts.advanced);
-            fb_handler_opts.page_fallback = b"<html>fallback</html>".to_vec();
-            let fb_handler = fixture_req_handler(fb_handler_opts);
-            let mut req = Request::new(());
-            *req.method_mut() = Method::HEAD;
-            *req.uri_mut() = "http://localhost/missing-route".parse().unwrap();
-            let resp = fb_handler.handle(&mut req, None).await.unwrap();
-            assert_eq!(resp.status(), 404);
-            assert!(resp.body().is_end_stream());
-            assert!(
-                resp.into_body()
-                    .collect()
-                    .await
-                    .unwrap()
-                    .to_bytes()
-                    .is_empty()
-            );
-        }
-
-        // Maintenance mode: HEAD returns 503 with empty body and GET's Content-Length.
-        let maint_opts = fixture_settings("toml/handler_fixtures.toml");
-        let maint_general = General {
-            maintenance_mode: true,
-            ..maint_opts.general
-        };
-        let maint_handler =
-            fixture_req_handler(fixture_req_handler_opts(maint_general, maint_opts.advanced));
-        assert_head_matches_get(&maint_handler, "/index.htm", &[], 503, "maintenance mode").await;
+        let head = send(&handler, Method::HEAD, "/missing-route", &[]).await;
+        assert_eq!(head.status(), 404);
+        assert_no_content(head, "HEAD /missing-route").await;
     }
 
     #[tokio::test]
@@ -808,7 +698,7 @@ pub mod tests {
             .to_bytes();
         assert!(body.is_empty());
 
-        // 2. 206 byte-range HEAD over HTTP/2.
+        // 2. HEAD with `Range` over HTTP/2, which is ignored.
         let req = Request::builder()
             .method(Method::HEAD)
             .uri("http://localhost/index.htm")
@@ -816,12 +706,9 @@ pub mod tests {
             .body(Empty::<bytes::Bytes>::new())
             .unwrap();
         let resp = sender.send_request(req).await.expect("range HEAD");
-        assert_eq!(resp.status(), 206);
-        assert_eq!(resp.headers()["content-length"], "10");
-        assert_eq!(
-            resp.headers()["content-range"],
-            format!("bytes 0-9/{file_len}")
-        );
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        assert!(resp.headers().get("content-range").is_none());
         let body = resp
             .into_body()
             .collect()

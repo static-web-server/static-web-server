@@ -234,6 +234,8 @@ pub mod tests {
     // (RFC 9110, section 9.3.2), including `Content-Encoding`.
     #[tokio::test]
     async fn compression_head_matches_get_headers() {
+        use http_body_util::BodyExt;
+
         let codings = [
             #[cfg(any(feature = "compression", feature = "compression-deflate"))]
             "deflate",
@@ -288,6 +290,8 @@ pub mod tests {
                 None,
                 "HEAD must not send the identity content-length ({coding})"
             );
+            let head = responses.pop().unwrap().into_body().collect().await;
+            assert!(head.unwrap().to_bytes().is_empty(), "{coding}");
         }
     }
 

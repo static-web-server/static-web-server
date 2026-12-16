@@ -302,7 +302,7 @@ impl MemFile {
         method: &Method,
         headers: &HeaderMap,
     ) -> Result<Response<Body>, StatusCode> {
-        let conditionals = ConditionalHeaders::new(headers);
+        let conditionals = ConditionalHeaders::new(method, headers);
         let modified = self.last_modified;
 
         // The typed `ETag` is only required when the request carries one

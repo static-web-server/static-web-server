@@ -1060,7 +1060,7 @@ mod live_http2_tls_tests {
             .to_bytes();
         assert!(body.is_empty());
 
-        // 206 byte-range HEAD over HTTP/2.
+        // HEAD with `Range` over HTTP/2, which is ignored.
         let req = Request::builder()
             .method(Method::HEAD)
             .uri(format!("https://localhost:{port}/index.htm"))
@@ -1070,12 +1070,9 @@ mod live_http2_tls_tests {
         let resp = tokio::time::timeout(TIMEOUT, https_send_http2_response(port, req))
             .await
             .expect("range HEAD timed out");
-        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(resp.headers()["content-length"], "10");
-        assert_eq!(
-            resp.headers()["content-range"],
-            format!("bytes 0-9/{file_len}")
-        );
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-length"], file_len.to_string());
+        assert!(resp.headers().get("content-range").is_none());
         let body = tokio::time::timeout(TIMEOUT, resp.into_body().collect())
             .await
             .expect("range HEAD body timed out")

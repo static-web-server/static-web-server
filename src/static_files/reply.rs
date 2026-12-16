@@ -158,7 +158,7 @@ fn file_reply(
     precompressed: Option<(PathBuf, ContentCoding)>,
     pre_opened: Option<File>,
 ) -> Result<Response<Body>, StatusCode> {
-    let conditionals = ConditionalHeaders::new(opts.headers);
+    let conditionals = ConditionalHeaders::new(opts.method, opts.headers);
     #[cfg(feature = "mem-cache")]
     let representation = Representation {
         content_encoding: precompressed

@@ -183,6 +183,9 @@ pub fn pre_process<T>(
 /// Labels taken from the request come from a fixed set, so clients can't
 /// create new series: `method` is `GET`, `HEAD`, `OPTIONS` or `other`, and
 /// `host` is a name from `[advanced.virtual-hosts]` or `other`.
+///
+/// `bytes` is the `Content-Length` of the response. It is not counted for
+/// `HEAD`, which sends no content.
 pub fn record_request<T>(
     opts: &RequestHandlerOpts,
     req: &Request<T>,
@@ -200,7 +203,8 @@ pub fn record_request<T>(
     HTTP_REQUEST_DURATION_SECONDS
         .with_label_values(&[m, sc, host])
         .observe(elapsed);
-    if bytes > 0 {
+    // A `HEAD` response declares the `Content-Length` of `GET` but sends no content
+    if bytes > 0 && !req.method().is_head() {
         HTTP_RESPONSE_BYTES_TOTAL
             .with_label_values(&[m, sc, host])
             .inc_by(bytes);
@@ -401,6 +405,24 @@ mod tests {
         assert_eq!(
             HTTP_RESPONSE_BYTES_TOTAL.with_label_values(&labels).get(),
             bytes_before + 1024
+        );
+    }
+
+    #[test]
+    fn test_record_request_counts_no_bytes_for_head() {
+        let _lock = RECORD_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let opts = vhost_opts(&["example.com"]);
+        let labels = ["HEAD", "2xx", "example.com"];
+        let before = requests_total(labels);
+        let bytes_before = HTTP_RESPONSE_BYTES_TOTAL.with_label_values(&labels).get();
+
+        let req = host_request("HEAD", "example.com");
+        record_request(&opts, &req, StatusCode::OK, 1024, 0.005);
+
+        assert_eq!(requests_total(labels), before + 1);
+        assert_eq!(
+            HTTP_RESPONSE_BYTES_TOTAL.with_label_values(&labels).get(),
+            bytes_before
         );
     }
 
