@@ -3,26 +3,174 @@
 // See https://static-web-server.net/ for more information
 // Copyright (C) 2019-present Jose Quintana <joseluisq.net>
 
-//! HTTP/2 + TLS server accept-loop with optional HTTP to HTTPS redirect.
+//! HTTP/2 and HTTP/1.1 over TLS server accept-loop with optional HTTP to HTTPS redirect.
 
-use hyper_util::server::graceful::GracefulShutdown;
-use std::net::TcpListener;
+use hyper::server::conn::http1::Builder as Http1Builder;
+use hyper::server::conn::http2::Builder as Http2Builder;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Mutex, watch};
 
 use crate::service::RouterService;
-use crate::tls::{TlsAcceptor, TlsConfigBuilder};
+use crate::tls::TlsConfigBuilder;
 use crate::{Context, Result};
 
 #[cfg(any(unix, windows))]
 use crate::signals;
 
-use super::{ServerRunConfig, ShutdownCtx, TlsConfig, browser, redirect};
+use super::{
+    ConnConfig, IdleTimeout, ServerRunConfig, ShutdownCtx, TlsConfig, browser, log_header_timeout,
+    redirect,
+};
 
 /// HTTP/2 graceful shutdown drain timeout in seconds.
 const HTTP2_DRAIN_TIMEOUT: u64 = 5;
 
-/// Run the HTTP/2 + TLS accept loop with an optional HTTP to HTTPS redirect server.
+/// Application protocol selected by TLS ALPN (RFC 7301 §3.2 / RFC 9113 §3.3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NegotiatedProtocol {
+    Http1,
+    Http2,
+}
+
+/// Select the HTTP version from the negotiated TLS ALPN protocol.
+///
+/// Only an explicit `"h2"` negotiation selects HTTP/2; `"http/1.1"` and
+/// connections without ALPN fall back to HTTP/1.1.
+fn negotiated_protocol(alpn: Option<&[u8]>) -> NegotiatedProtocol {
+    match alpn {
+        Some(b"h2") => NegotiatedProtocol::Http2,
+        _ => NegotiatedProtocol::Http1,
+    }
+}
+
+/// Shared TLS acceptor and protocol builders for an `--http2` listener.
+struct AlpnBuilders {
+    tls_acceptor: tokio_rustls::TlsAcceptor,
+    http1: Http1Builder,
+    http2: Http2Builder<TokioExecutor>,
+    idle_timeout: Option<Duration>,
+}
+
+impl AlpnBuilders {
+    fn new(tls_acceptor: tokio_rustls::TlsAcceptor, conn_cfg: &ConnConfig) -> Self {
+        Self {
+            tls_acceptor,
+            http1: conn_cfg.http1_builder(),
+            http2: conn_cfg.http2_builder(),
+            idle_timeout: conn_cfg.idle_timeout,
+        }
+    }
+
+    /// Handshake TLS on `stream`, dispatch on the negotiated ALPN protocol,
+    /// and drive the resulting HTTP/1.1 or HTTP/2 connection until completion or shutdown.
+    async fn serve_stream<I, S, B>(
+        &self,
+        stream: I,
+        svc: S,
+        peer: Option<SocketAddr>,
+        watcher: Watcher,
+        shutdown_rx: watch::Receiver<()>,
+    ) where
+        I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        S: hyper::service::Service<
+                hyper::Request<hyper::body::Incoming>,
+                Response = hyper::Response<B>,
+            >,
+        S::Future: Send + 'static,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+        B: hyper::body::Body + Send + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let Some(tls_stream) = handshake_tls(
+            &self.tls_acceptor,
+            stream,
+            peer,
+            self.idle_timeout,
+            shutdown_rx,
+        )
+        .await
+        else {
+            return;
+        };
+
+        let proto = negotiated_protocol(tls_stream.get_ref().1.alpn_protocol());
+        let io = TokioIo::new(IdleTimeout::new(tls_stream, self.idle_timeout, peer));
+        let res = match proto {
+            NegotiatedProtocol::Http2 => watcher.watch(self.http2.serve_connection(io, svc)).await,
+            NegotiatedProtocol::Http1 => watcher.watch(self.http1.serve_connection(io, svc)).await,
+        };
+        log_header_timeout(res, self.idle_timeout, peer);
+    }
+}
+
+/// Run the TLS handshake with an optional timeout.
+async fn accept_with_timeout<I>(
+    tls_acceptor: &tokio_rustls::TlsAcceptor,
+    stream: I,
+    idle_timeout: Option<Duration>,
+) -> std::result::Result<
+    std::io::Result<tokio_rustls::server::TlsStream<I>>,
+    tokio::time::error::Elapsed,
+>
+where
+    I: AsyncRead + AsyncWrite + Unpin,
+{
+    let accept = tls_acceptor.accept(stream);
+    match idle_timeout {
+        Some(timeout) => tokio::time::timeout(timeout, accept).await,
+        None => Ok(accept.await),
+    }
+}
+
+/// Complete the TLS handshake on `stream`, bounded by `idle_timeout` and
+/// cancelled when `shutdown_rx` fires.
+async fn handshake_tls<I>(
+    tls_acceptor: &tokio_rustls::TlsAcceptor,
+    stream: I,
+    peer: Option<SocketAddr>,
+    idle_timeout: Option<Duration>,
+    mut shutdown_rx: watch::Receiver<()>,
+) -> Option<tokio_rustls::server::TlsStream<I>>
+where
+    I: AsyncRead + AsyncWrite + Unpin,
+{
+    let timed = tokio::select! {
+        biased;
+        _ = shutdown_rx.changed() => return None,
+        res = accept_with_timeout(tls_acceptor, stream, idle_timeout) => res,
+    };
+
+    match timed {
+        Ok(Ok(tls_stream)) => Some(tls_stream),
+        Ok(Err(err)) => {
+            tracing::debug!(
+                peer = peer.map(tracing::field::display),
+                "tls handshake error: {:?}",
+                err
+            );
+            None
+        }
+        Err(_) => {
+            if let Some(timeout) = idle_timeout {
+                tracing::debug!(
+                    peer = peer.map(tracing::field::display),
+                    "closing connection: tls handshake not completed within {:?}",
+                    timeout
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Run the TLS accept loop serving HTTP/2 or HTTP/1.1 per ALPN, with an optional
+/// HTTP to HTTPS redirect server.
 pub(super) async fn run<F: FnOnce()>(
     tcp_listener: TcpListener,
     router: RouterService,
@@ -36,7 +184,7 @@ pub(super) async fn run<F: FnOnce()>(
         .key_path(&cfg.tls_key)
         .build()
         .with_context(|| "failed to initialize TLS probably because invalid cert or key file")?;
-    let tls_acceptor = TlsAcceptor::new(tls);
+    let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
 
     tcp_listener
         .set_nonblocking(true)
@@ -88,7 +236,8 @@ pub(super) async fn run<F: FnOnce()>(
         let router = router.clone();
         async move {
             let graceful = GracefulShutdown::new();
-            let builder = conn_cfg.http2_builder();
+            let (shutdown_tx, _) = watch::channel(());
+            let builders = Arc::new(AlpnBuilders::new(tls_acceptor, &conn_cfg));
 
             #[cfg(unix)]
             let shutdown =
@@ -122,24 +271,23 @@ pub(super) async fn run<F: FnOnce()>(
                         if let Err(e) = stream.set_nodelay(true) {
                             tracing::warn!("failed to enable TCP_NODELAY for {}: {:?}", addr, e);
                         }
-                        let tls_acceptor = tls_acceptor.clone();
                         let svc = router.build(Some(addr));
-                        match tls_acceptor.accept(stream).await {
-                            Ok(tls_stream) => {
-                                let conn = builder
-                                    .serve_connection(conn_cfg.io(tls_stream, Some(addr)), svc);
-                                conn_cfg.serve(graceful.watch(conn), Some(addr), slot);
-                            }
-                            Err(e) => {
-                                tracing::debug!(
-                                    "TLS handshake error from {}: {:?}", addr, e
-                                );
-                            }
-                        }
+                        let builders = Arc::clone(&builders);
+                        let watcher = graceful.watcher();
+                        let shutdown_rx = shutdown_tx.subscribe();
+                        tokio::spawn(async move {
+                            let _slot = slot;
+                            builders
+                                .serve_stream(stream, svc, Some(addr), watcher, shutdown_rx)
+                                .await;
+                        });
                     }
                     _ = &mut shutdown => { break; }
                 }
             }
+
+            // Cancel in-progress TLS handshakes before draining established connections.
+            let _ = shutdown_tx.send(());
 
             // HTTP/2 connections are persistent and clients may not close them
             // promptly after receiving `GOAWAY`. Apply a fixed drain timeout so
@@ -147,7 +295,7 @@ pub(super) async fn run<F: FnOnce()>(
             // Specially on Windows due to its signal propagation as it sends
             // a CTRL_C_EVENT only to processes attached to the same console.
             if tokio::time::timeout(
-                std::time::Duration::from_secs(HTTP2_DRAIN_TIMEOUT),
+                Duration::from_secs(HTTP2_DRAIN_TIMEOUT),
                 graceful.shutdown(),
             )
             .await
@@ -203,4 +351,408 @@ pub(super) async fn run<F: FnOnce()>(
 
     tracing::warn!("termination signal caught, shutting down the server execution");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AlpnBuilders, NegotiatedProtocol, negotiated_protocol};
+    use crate::server::ConnConfig;
+    use crate::tls::TlsConfigBuilder;
+    use http::{StatusCode, Version};
+    use http_body_util::Empty;
+    use hyper::Request;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::graceful::GracefulShutdown;
+    use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::sync::watch;
+    use tokio_rustls::rustls::{
+        ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme,
+        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    };
+
+    const CERT: &str = "tests/tls/local.dev_cert.pkcs8.pem";
+    const KEY: &str = "tests/tls/local.dev_key.pkcs8.pem";
+
+    fn tls_client_config(alpn: &[&str]) -> Arc<ClientConfig> {
+        #[derive(Debug)]
+        struct NoVerify;
+
+        impl ServerCertVerifier for NoVerify {
+            fn verify_server_cert(
+                &self,
+                _end_entity: &CertificateDer<'_>,
+                _intermediates: &[CertificateDer<'_>],
+                _server_name: &ServerName<'_>,
+                _ocsp_response: &[u8],
+                _now: UnixTime,
+            ) -> Result<ServerCertVerified, TlsError> {
+                Ok(ServerCertVerified::assertion())
+            }
+
+            fn verify_tls12_signature(
+                &self,
+                _message: &[u8],
+                _cert: &CertificateDer<'_>,
+                _dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, TlsError> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+
+            fn verify_tls13_signature(
+                &self,
+                _message: &[u8],
+                _cert: &CertificateDer<'_>,
+                _dss: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, TlsError> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+
+            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+                vec![
+                    SignatureScheme::RSA_PKCS1_SHA256,
+                    SignatureScheme::RSA_PKCS1_SHA384,
+                    SignatureScheme::RSA_PKCS1_SHA512,
+                    SignatureScheme::ECDSA_NISTP256_SHA256,
+                    SignatureScheme::ECDSA_NISTP384_SHA384,
+                    SignatureScheme::ECDSA_NISTP521_SHA512,
+                    SignatureScheme::RSA_PSS_SHA256,
+                    SignatureScheme::RSA_PSS_SHA384,
+                    SignatureScheme::RSA_PSS_SHA512,
+                    SignatureScheme::ED25519,
+                ]
+            }
+        }
+
+        let mut cfg = ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerify))
+            .with_no_client_auth();
+        cfg.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
+        Arc::new(cfg)
+    }
+
+    fn alpn_builders(conn_cfg: &ConnConfig) -> AlpnBuilders {
+        let tls = TlsConfigBuilder::new()
+            .cert_path(CERT)
+            .key_path(KEY)
+            .build()
+            .expect("TLS config build");
+        AlpnBuilders::new(tokio_rustls::TlsAcceptor::from(Arc::new(tls)), conn_cfg)
+    }
+
+    /// Spawn a server-side `serve_stream` task wired to an in-memory duplex stream.
+    fn spawn_duplex_server(
+        conn_cfg: ConnConfig,
+    ) -> (
+        DuplexStream,
+        watch::Sender<()>,
+        GracefulShutdown,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let builders = alpn_builders(&conn_cfg);
+        let graceful = GracefulShutdown::new();
+        let (shutdown_tx, shutdown_rx) = watch::channel(());
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let peer = "192.0.2.1:4321".parse().ok();
+        let svc = hyper::service::service_fn(|_req| async {
+            Ok::<_, Infallible>(hyper::Response::new(crate::body::empty()))
+        });
+        let watcher = graceful.watcher();
+        let task = tokio::spawn(async move {
+            builders
+                .serve_stream(server, svc, peer, watcher, shutdown_rx)
+                .await;
+        });
+        (client, shutdown_tx, graceful, task)
+    }
+
+    async fn tls_handshake_duplex(
+        stream: DuplexStream,
+        alpn: &[&str],
+    ) -> tokio_rustls::client::TlsStream<DuplexStream> {
+        let connector = tokio_rustls::TlsConnector::from(tls_client_config(alpn));
+        let domain = ServerName::try_from("localhost").unwrap().to_owned();
+        connector
+            .connect(domain, stream)
+            .await
+            .expect("TLS handshake")
+    }
+
+    #[test]
+    fn negotiated_protocol_selects_http2_only_for_h2() {
+        assert_eq!(negotiated_protocol(Some(b"h2")), NegotiatedProtocol::Http2);
+        assert_eq!(
+            negotiated_protocol(Some(b"http/1.1")),
+            NegotiatedProtocol::Http1
+        );
+        assert_eq!(negotiated_protocol(None), NegotiatedProtocol::Http1);
+        assert_eq!(
+            negotiated_protocol(Some(b"http/1.0")),
+            NegotiatedProtocol::Http1
+        );
+    }
+
+    #[tokio::test]
+    async fn alpn_http1_serves_http1_request() {
+        let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+        let tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
+        assert_eq!(
+            tls_stream.get_ref().1.alpn_protocol(),
+            Some(b"http/1.1".as_slice())
+        );
+
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
+            .await
+            .expect("HTTP/1 handshake");
+        let conn = tokio::spawn(conn);
+
+        let req = Request::builder()
+            .uri("/index.htm")
+            .header("host", "localhost")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = sender.send_request(req).await.expect("send HTTP/1 request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.version(), Version::HTTP_11);
+
+        drop(sender);
+        let _ = conn.await;
+        let _ = shutdown_tx.send(());
+        graceful.shutdown().await;
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn alpn_none_falls_back_to_http1() {
+        let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+        let tls_stream = tls_handshake_duplex(client, &[]).await;
+        assert_eq!(tls_stream.get_ref().1.alpn_protocol(), None);
+
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
+            .await
+            .expect("HTTP/1 handshake");
+        let conn = tokio::spawn(conn);
+
+        let req = Request::builder()
+            .uri("/index.htm")
+            .header("host", "localhost")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let resp = sender.send_request(req).await.expect("send HTTP/1 request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.version(), Version::HTTP_11);
+
+        drop(sender);
+        let _ = conn.await;
+        let _ = shutdown_tx.send(());
+        graceful.shutdown().await;
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn alpn_h2_serves_http2_request() {
+        for alpn in [&["h2"][..], &["h2", "http/1.1"][..]] {
+            let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+            let tls_stream = tls_handshake_duplex(client, alpn).await;
+            assert_eq!(
+                tls_stream.get_ref().1.alpn_protocol(),
+                Some(b"h2".as_slice()),
+                "expected h2 ALPN for client offer {alpn:?}"
+            );
+
+            let (mut sender, conn) = hyper::client::conn::http2::handshake(
+                TokioExecutor::new(),
+                TokioIo::new(tls_stream),
+            )
+            .await
+            .expect("HTTP/2 handshake");
+            let conn = tokio::spawn(conn);
+
+            let req = Request::builder()
+                .uri("https://localhost/index.htm")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap();
+            let resp = sender.send_request(req).await.expect("send HTTP/2 request");
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.version(), Version::HTTP_2);
+
+            drop(sender);
+            let _ = conn.await;
+            let _ = shutdown_tx.send(());
+            graceful.shutdown().await;
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn alpn_http1_enforces_max_header_size() {
+        // Use a limit below Hyper's 8192-byte minimum `max_buf_size` to ensure
+        // `http1::Builder::max_header_size` is wired directly rather than `max_buf_size`.
+        let limit = 4096usize;
+        let build_head = |len: usize, complete: bool| {
+            let start = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: ";
+            let end: &[u8] = if complete {
+                b"\r\nConnection: close\r\n\r\n"
+            } else {
+                b""
+            };
+            let mut head = start.to_vec();
+            head.resize(len - end.len(), b'a');
+            head.extend_from_slice(end);
+            head
+        };
+
+        for (complete, expected) in [
+            (true, "HTTP/1.1 200 OK"),
+            (false, "HTTP/1.1 431 Request Header Fields Too Large"),
+        ] {
+            let conn_cfg = ConnConfig {
+                max_header_size: limit as u32,
+                ..ConnConfig::default()
+            };
+            let (client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+            let mut tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
+            tls_stream
+                .write_all(&build_head(limit, complete))
+                .await
+                .expect("write HTTP/1 head");
+            tls_stream.flush().await.expect("flush HTTP/1 head");
+
+            let mut received = Vec::new();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                while let Ok(n @ 1..) = tls_stream.read(&mut buf).await {
+                    received.extend_from_slice(&buf[..n]);
+                }
+            })
+            .await;
+
+            let status = String::from_utf8_lossy(&received)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            assert_eq!(status, expected, "complete={complete}");
+
+            drop(tls_stream);
+            let _ = shutdown_tx.send(());
+            graceful.shutdown().await;
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn alpn_http1_enforces_header_read_timeout() {
+        let (logs, _guard) = super::super::tests::capture_debug_logs();
+        let timeout = Duration::from_millis(200);
+        let conn_cfg = ConnConfig {
+            idle_timeout: Some(timeout),
+            ..ConnConfig::default()
+        };
+        let (client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+        let mut tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
+
+        let mut buf = [0u8; 1024];
+        for byte in b"GET / HTTP/1.1\r\nHost: localhost\r\n" {
+            if tls_stream.write_all(&[*byte]).await.is_err() {
+                break;
+            }
+            let _ = tls_stream.flush().await;
+            tokio::time::sleep(timeout / 4).await;
+        }
+        while tls_stream.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+
+        task.await.unwrap();
+        let _ = shutdown_tx.send(());
+        graceful.shutdown().await;
+
+        let lines = logs.lines("closing connection");
+        assert_eq!(lines.len(), 1, "expected one log line, got: {lines:?}");
+        assert!(
+            lines[0].contains("request header not received within 200ms"),
+            "{}",
+            lines[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn alpn_http1_rejects_http2_preface() {
+        let (client, shutdown_tx, graceful, task) = spawn_duplex_server(ConnConfig::default());
+        let tls_stream = tls_handshake_duplex(client, &["http/1.1"]).await;
+        assert_eq!(
+            tls_stream.get_ref().1.alpn_protocol(),
+            Some(b"http/1.1".as_slice())
+        );
+
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls_stream))
+                .await
+                .expect("client HTTP/2 handshake setup");
+        tokio::spawn(conn);
+
+        let req = Request::builder()
+            .uri("https://localhost/index.htm")
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), sender.send_request(req))
+            .await
+            .expect("HTTP/2 request over http/1.1 ALPN should fail promptly");
+        assert!(
+            res.is_err(),
+            "HTTP/2 preface must not be served over an http/1.1 ALPN connection"
+        );
+
+        drop(sender);
+        let _ = shutdown_tx.send(());
+        graceful.shutdown().await;
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn handshake_timeout_closes_silent_client() {
+        let conn_cfg = ConnConfig {
+            idle_timeout: Some(Duration::from_millis(150)),
+            ..ConnConfig::default()
+        };
+        let (mut client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+
+        // Client never starts the TLS handshake.
+        let mut buf = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .expect("silent client was not closed within handshake timeout");
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "server sent data instead of closing silent connection"
+        );
+
+        task.await.unwrap();
+        let _ = shutdown_tx.send(());
+        graceful.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_pending_tls_handshake() {
+        let conn_cfg = ConnConfig {
+            idle_timeout: Some(Duration::from_secs(30)),
+            ..ConnConfig::default()
+        };
+        let (_client, shutdown_tx, graceful, task) = spawn_duplex_server(conn_cfg);
+
+        // Yield once so the spawned task enters `handshake_tls`.
+        tokio::task::yield_now().await;
+        let _ = shutdown_tx.send(());
+
+        tokio::time::timeout(Duration::from_secs(2), graceful.shutdown())
+            .await
+            .expect("pending TLS handshake blocked graceful shutdown");
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("handshake task did not exit on shutdown")
+            .unwrap();
+    }
 }
