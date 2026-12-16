@@ -122,6 +122,10 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
         });
     }
 
+    if is_dir_listing {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     let resp =
         reply::file_or_precompressed(opts, file_path, &metadata, precompressed_variant, file)?;
     Ok(StaticFileResponse::new(resp, resp_file_path))
@@ -168,7 +172,12 @@ fn try_memory_cache(
         None => file_path,
     };
 
-    let result = cache::lookup(cache_path, opts.headers, opts.compression_static)?;
+    let result = cache::lookup(
+        cache_path,
+        opts.method,
+        opts.headers,
+        opts.compression_static,
+    )?;
     match result {
         Ok(resp) => {
             let resp_file_path = index_path.unwrap_or_else(|| file_path.to_path_buf());

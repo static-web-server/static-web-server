@@ -78,13 +78,25 @@ use crate::mem_cache::{
     stream::MemCacheFileStream,
 };
 
-/// It converts a file object into a corresponding HTTP response or
-/// returns an error holding an HTTP status code otherwise.
+/// Response body mode for [`response_body`].
+pub(crate) enum FileBody {
+    /// Stream bytes from the opened file (and populate the memory cache when
+    /// eligible).
+    Stream(File),
+    /// Emit the same status and headers as `GET` with an empty response body.
+    HeadOnly,
+}
+
+/// Builds an HTTP response from file metadata and a [`FileBody`].
 ///
-/// `representation` describes the bytes in `file` (the file at `path` itself
+/// `FileBody::Stream` streams the file contents (and populates the in-memory
+/// cache when eligible); `FileBody::HeadOnly` emits the same headers with an
+/// empty body without seeking or reading the file.
+///
+/// `representation` describes the bytes served (the file at `path` itself
 /// or one of its pre-compressed variants) for the cache entry.
 pub(crate) fn response_body(
-    mut file: File,
+    file_body: FileBody,
     path: &Path,
     meta: &Metadata,
     conditionals: ConditionalHeaders,
@@ -120,120 +132,123 @@ pub(crate) fn response_body(
         etag_value,
     };
 
-    match conditionals.check(validators) {
-        ConditionalBody::NoBody(resp) => Ok(resp),
-        ConditionalBody::WithBody(range) => {
-            let buf_size = optimal_buf_size(meta);
+    let range = match conditionals.check(validators) {
+        ConditionalBody::NoBody(resp) => return Ok(resp),
+        ConditionalBody::WithBody(range) => range,
+    };
 
-            bytes_range(range, len)
-                .map(|(start, end)| {
-                    match file.seek(SeekFrom::Start(start)) {
-                        Ok(_) => (),
-                        Err(err) => {
-                            tracing::error!("seek file from start error: {:?}", err);
-                            return Err(StatusCode::INTERNAL_SERVER_ERROR);
-                        }
-                    };
+    let (start, end) = match bytes_range(range, len) {
+        Ok(range) => range,
+        Err(BadRangeError) => return Ok(range_not_satisfiable(len)),
+    };
 
-                    let sub_len = end - start;
-                    let reader = BufReader::new(file).take(sub_len);
-
-                    let content_type = content_type_for(path);
-
-                    // Select the response body. The in-memory cache pipeline
-                    // (`MemCacheFileStream`) is only used for **full-file**
-                    // responses (no `Range` header) that fit within the
-                    // configured size limit and when the path is valid UTF-8.
-                    // Range requests and all other cases use the plain
-                    // `FileStream` to avoid wasted allocations and to keep
-                    // partial content out of the cache.
-                    #[cfg(feature = "mem-cache")]
-                    let body = {
-                        let is_full_response = sub_len == len;
-                        let mem_opts = match (is_full_response, memory_cache, path.to_str()) {
-                            (true, Some(opts), Some(path_str)) if len <= opts.max_file_size => {
-                                Some(MemFileTempOpts::new(
-                                    path_str.to_owned(),
-                                    content_type.clone(),
-                                    modified,
-                                    etag_value.cloned(),
-                                    representation.content_encoding,
-                                    if representation.compression_static {
-                                        crate::compression_static::precompressed_variants(path)
-                                    } else {
-                                        Box::default()
-                                    },
-                                ))
-                            }
-                            _ => None,
-                        };
-                        match mem_opts {
-                            Some(mem_opts) => {
-                                tracing::debug!(
-                                    "preparing `{}` to be inserted in-memory cache store",
-                                    mem_opts.file_path.as_str(),
-                                );
-                                crate::body::stream(MemCacheFileStream::new(
-                                    reader,
-                                    buf_size,
-                                    mem_opts,
-                                    len as usize,
-                                ))
-                            }
-                            None => crate::body::stream(FileStream::new(reader, buf_size)),
-                        }
-                    };
-
-                    #[cfg(not(feature = "mem-cache"))]
-                    let body = crate::body::stream(FileStream::new(reader, buf_size));
-
-                    let mut resp = Response::new(body);
-
-                    if sub_len != len {
-                        *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
-                        resp.headers_mut().typed_insert(
-                            match ContentRange::bytes(start..end, len) {
-                                Ok(range) => range,
-                                Err(err) => {
-                                    tracing::error!("invalid content range error: {:?}", err);
-                                    let mut resp = Response::new(crate::body::empty());
-                                    *resp.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
-                                    resp.headers_mut()
-                                        .typed_insert(ContentRange::unsatisfied_bytes(len));
-                                    return Ok(resp);
-                                }
-                            },
-                        );
-
-                        len = sub_len;
-                    }
-
-                    resp.headers_mut()
-                        .insert(hyper::header::CONTENT_LENGTH, HeaderValue::from(len));
-                    insert_raw(resp.headers_mut(), CONTENT_TYPE, content_type);
-                    insert_raw(
-                        resp.headers_mut(),
-                        ACCEPT_RANGES,
-                        ACCEPT_RANGES_BYTES.clone(),
-                    );
-
-                    if let Some(last_modified) = modified {
-                        resp.headers_mut().typed_insert(last_modified);
-                    }
-                    if let Some(hv) = etag_value {
-                        insert_raw(resp.headers_mut(), ETAG, hv.clone());
-                    }
-
-                    Ok(resp)
-                })
-                .unwrap_or_else(|BadRangeError| {
-                    // bad byte range
-                    let mut resp = Response::new(crate::body::empty());
-                    *resp.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
-                    resp.headers_mut()
-                        .typed_insert(ContentRange::unsatisfied_bytes(len));
-                    Ok(resp)
-                })
+    let sub_len = end - start;
+    let content_range = if sub_len != len {
+        match ContentRange::bytes(start..end, len) {
+            Ok(range) => Some(range),
+            Err(err) => {
+                tracing::error!("invalid content range error: {:?}", err);
+                return Ok(range_not_satisfiable(len));
+            }
         }
+    } else {
+        None
+    };
+
+    let content_type = content_type_for(path);
+    let body = match file_body {
+        FileBody::Stream(mut file) => {
+            if let Err(err) = file.seek(SeekFrom::Start(start)) {
+                tracing::error!("seek file from start error: {:?}", err);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+
+            let buf_size = optimal_buf_size(meta);
+            let reader = BufReader::new(file).take(sub_len);
+
+            // Select the response body. The in-memory cache pipeline
+            // (`MemCacheFileStream`) is only used for **full-file**
+            // responses (no `Range` header) that fit within the
+            // configured size limit and when the path is valid UTF-8.
+            // Range requests and all other cases use the plain
+            // `FileStream` to avoid wasted allocations and to keep
+            // partial content out of the cache.
+            #[cfg(feature = "mem-cache")]
+            let body = {
+                let is_full_response = sub_len == len;
+                let mem_opts = match (is_full_response, memory_cache, path.to_str()) {
+                    (true, Some(opts), Some(path_str)) if len <= opts.max_file_size => {
+                        Some(MemFileTempOpts::new(
+                            path_str.to_owned(),
+                            content_type.clone(),
+                            modified,
+                            etag_value.cloned(),
+                            representation.content_encoding,
+                            if representation.compression_static {
+                                crate::compression_static::precompressed_variants(path)
+                            } else {
+                                Box::default()
+                            },
+                        ))
+                    }
+                    _ => None,
+                };
+                match mem_opts {
+                    Some(mem_opts) => {
+                        tracing::debug!(
+                            "preparing `{}` to be inserted in-memory cache store",
+                            mem_opts.file_path.as_str(),
+                        );
+                        crate::body::stream(MemCacheFileStream::new(
+                            reader,
+                            buf_size,
+                            mem_opts,
+                            len as usize,
+                        ))
+                    }
+                    None => crate::body::stream(FileStream::new(reader, buf_size)),
+                }
+            };
+
+            #[cfg(not(feature = "mem-cache"))]
+            let body = crate::body::stream(FileStream::new(reader, buf_size));
+
+            body
+        }
+        FileBody::HeadOnly => crate::body::empty(),
+    };
+
+    let mut resp = Response::new(body);
+    if let Some(content_range) = content_range {
+        *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+        resp.headers_mut().typed_insert(content_range);
+        len = sub_len;
     }
+
+    resp.headers_mut()
+        .insert(hyper::header::CONTENT_LENGTH, HeaderValue::from(len));
+    insert_raw(resp.headers_mut(), CONTENT_TYPE, content_type);
+    insert_raw(
+        resp.headers_mut(),
+        ACCEPT_RANGES,
+        ACCEPT_RANGES_BYTES.clone(),
+    );
+
+    if let Some(last_modified) = modified {
+        resp.headers_mut().typed_insert(last_modified);
+    }
+    if let Some(hv) = etag_value {
+        insert_raw(resp.headers_mut(), ETAG, hv.clone());
+    }
+
+    Ok(resp)
+}
+
+#[cold]
+fn range_not_satisfiable(len: u64) -> Response<Body> {
+    let mut resp = Response::new(crate::body::empty());
+    *resp.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+    resp.headers_mut()
+        .typed_insert(ContentRange::unsatisfied_bytes(len));
+    resp
 }

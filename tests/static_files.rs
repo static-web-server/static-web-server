@@ -157,7 +157,7 @@ mod tests {
             .expect("unexpected bytes error during `body` conversion")
             .to_bytes();
 
-        assert_eq!(body, buf);
+        assert!(body.is_empty());
     }
 
     #[tokio::test]
@@ -638,7 +638,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, buf);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, buf);
+                    }
                     assert_eq!(res1.headers()["content-length"], buf.len().to_string());
                 }
                 Err(_) => {
@@ -883,7 +887,11 @@ mod tests {
                             .expect("unexpected bytes error during `body` conversion")
                             .to_bytes();
 
-                        assert_eq!(body, buf);
+                        if method.is_head() {
+                            assert!(body.is_empty());
+                        } else {
+                            assert_eq!(body, buf);
+                        }
                     }
                     _ => {
                         panic!("unexpected response for method {}", method.as_str())
@@ -1042,7 +1050,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf[..=0]);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf[..=0]);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1101,7 +1113,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf[100..=200]);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf[100..=200]);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1160,7 +1176,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert!(body.len() > 400);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert!(body.len() > 400);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1272,7 +1292,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf[100..]);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf[100..]);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1331,7 +1355,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf[buf.len() - 100..]);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf[buf.len() - 100..]);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1507,7 +1535,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert!(body.len() > 500);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert!(body.len() > 500);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1614,7 +1646,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf[100..=buf.len() - 1]);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf[100..=buf.len() - 1]);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1680,7 +1716,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf[100..=buf.len() - 1]);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf[100..=buf.len() - 1]);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")
@@ -1785,7 +1825,11 @@ mod tests {
                 .expect("unexpected bytes error during `body` conversion")
                 .to_bytes();
 
-            assert_eq!(body, buf);
+            if method.is_head() {
+                assert!(body.is_empty());
+            } else {
+                assert_eq!(body, buf);
+            }
         }
     }
 
@@ -1877,7 +1921,11 @@ mod tests {
                         .await
                         .expect("unexpected bytes error during `body` conversion")
                         .to_bytes();
-                    assert_eq!(body, &buf);
+                    if method.is_head() {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(body, &buf);
+                    }
                 }
                 Err(_) => {
                     panic!("expected a normal response rather than a status error")

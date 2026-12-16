@@ -14,7 +14,7 @@ use bytes::Bytes;
 use compact_str::CompactString;
 use headers::{AcceptRanges, ContentLength, ContentRange, HeaderMap, HeaderMapExt, LastModified};
 use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, ETAG, HeaderName, HeaderValue};
-use hyper::{Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
 use mini_moka::sync::Cache;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -24,6 +24,7 @@ use crate::Result;
 use crate::body::{self, Body};
 use crate::conditional_headers::{ConditionalBody, ConditionalHeaders, Validators};
 use crate::exts::headers::{AcceptEncoding, ContentCoding};
+use crate::exts::http::MethodExt;
 use crate::handler_opts::RequestHandlerOpts;
 use crate::response::range::{BadRangeError, bytes_range};
 
@@ -127,6 +128,7 @@ pub fn init(handler_opts: &mut RequestHandlerOpts) -> Result {
 /// duplicate inserts under contention are benign and rare in practice.
 pub(crate) fn lookup(
     file_path: &Path,
+    method: &Method,
     headers_opt: &HeaderMap,
     compression_static: bool,
 ) -> Option<Result<Response<Body>, StatusCode>> {
@@ -141,7 +143,7 @@ pub(crate) fn lookup(
     tracing::debug!("file `{file_path_str}` served from the in-memory cache store");
     // Tag the response with `X-Cache: HIT` so clients and tooling can
     // identify that it was served from the in-memory cache.
-    Some(mem_file.response_body(headers_opt).map(|mut resp| {
+    Some(mem_file.response_body(method, headers_opt).map(|mut resp| {
         resp.headers_mut()
             .insert(X_CACHE.clone(), X_CACHE_HIT.clone());
         resp
@@ -289,12 +291,17 @@ impl MemFile {
 
     /// Build a response for a cache hit.
     ///
-    /// The body is constructed directly from the in-memory [`Bytes`] (a single
-    /// reference-counted clone for full responses, an O(1) `Bytes::slice` for
-    /// range responses). No allocation or copying of the file contents occurs
-    /// on the hot path; the response body is a single data frame, not a
-    /// chunked stream.
-    pub(crate) fn response_body(&self, headers: &HeaderMap) -> Result<Response<Body>, StatusCode> {
+    /// For `HEAD`, returns an empty body with the same headers as `GET` without
+    /// cloning or slicing the cached bytes. For `GET`, the body is constructed
+    /// directly from the in-memory [`Bytes`] (a single reference-counted clone
+    /// for full responses, an O(1) `Bytes::slice` for range responses). No
+    /// allocation or copying of the file contents occurs on the hot path; the
+    /// response body is a single data frame, not a chunked stream.
+    pub(crate) fn response_body(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<Response<Body>, StatusCode> {
         let conditionals = ConditionalHeaders::new(headers);
         let modified = self.last_modified;
 
@@ -328,15 +335,16 @@ impl MemFile {
                         let sub_len = end - start;
                         let is_partial = sub_len != total_len;
 
-                        // Zero-copy body: for a full response we clone the
-                        // `Bytes` (refcount bump); for a range we use
-                        // `Bytes::slice` (O(1), shared buffer).
-                        let body_bytes = if is_partial {
-                            self.data.slice(start as usize..end as usize)
+                        let body = if method.is_head() {
+                            body::empty()
+                        } else if is_partial {
+                            // Zero-copy slice (O(1), shared buffer).
+                            body::full(self.data.slice(start as usize..end as usize))
                         } else {
-                            self.data.clone()
+                            // Zero-copy clone (refcount bump).
+                            body::full(self.data.clone())
                         };
-                        let mut resp = Response::new(body::full(body_bytes));
+                        let mut resp = Response::new(body);
 
                         if is_partial {
                             *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
@@ -510,7 +518,7 @@ mod tests {
         // tests context. If another test in this module ever initializes the
         // global store, this assertion becomes a hit/miss check instead.
         if CACHE_STORE.get().is_none() {
-            assert!(lookup(path, &headers, false).is_none());
+            assert!(lookup(path, &Method::GET, &headers, false).is_none());
         }
     }
 
