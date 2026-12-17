@@ -561,6 +561,30 @@ pub struct General {
     #[arg(long, default_value = "", env = "SERVER_BASIC_AUTH")]
     pub basic_auth: String,
 
+    #[cfg(feature = "forward-auth")]
+    /// HTTP URL of the forward-authentication service. Only plain HTTP endpoints are supported.
+    #[arg(long, env = "SERVER_FORWARD_AUTH_URL")]
+    pub forward_auth_url: Option<String>,
+
+    #[cfg(feature = "forward-auth")]
+    /// Comma-separated request headers to send to the forward-authentication service.
+    #[arg(
+        long,
+        default_value = "Cookie,Authorization,X-Forwarded-For,X-Forwarded-Host,X-Forwarded-Proto,X-Forwarded-Uri,X-Forwarded-Method",
+        env = "SERVER_FORWARD_AUTH_REQUEST_HEADERS"
+    )]
+    pub forward_auth_request_headers: String,
+
+    #[cfg(feature = "forward-auth")]
+    /// Comma-separated authentication response headers to add to successful file responses.
+    #[arg(long, default_value = "", env = "SERVER_FORWARD_AUTH_RESPONSE_HEADERS")]
+    pub forward_auth_response_headers: String,
+
+    #[cfg(feature = "forward-auth")]
+    /// Maximum time to wait for the forward-authentication service, in seconds (for example, `5s`).
+    #[arg(long, default_value = "5s", env = "SERVER_FORWARD_AUTH_TIMEOUT")]
+    pub forward_auth_timeout: String,
+
     #[arg(long, short = 'q', default_value = "0", env = "SERVER_GRACE_PERIOD")]
     /// Defines a grace period in seconds after a `SIGTERM` signal is caught which will delay the server before to shut it down gracefully. The maximum value is 255 seconds.
     pub grace_period: u8,

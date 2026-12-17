@@ -31,6 +31,9 @@ use crate::metrics;
 #[cfg(feature = "basic-auth")]
 use crate::basic_auth;
 
+#[cfg(feature = "forward-auth")]
+use crate::forward_auth;
+
 #[cfg(feature = "mem-cache")]
 use crate::mem_cache;
 
@@ -207,6 +210,16 @@ pub(super) fn init(general: &General, advanced: Option<Advanced>) -> Result<Hand
     // Basic HTTP Authentication
     #[cfg(feature = "basic-auth")]
     basic_auth::init(&general.basic_auth, &mut handler_opts);
+
+    // Forward authentication
+    #[cfg(feature = "forward-auth")]
+    forward_auth::init(
+        general.forward_auth_url.as_deref(),
+        &general.forward_auth_request_headers,
+        &general.forward_auth_response_headers,
+        &general.forward_auth_timeout,
+        &mut handler_opts,
+    )?;
 
     // Maintenance mode
     maintenance_mode::init(

@@ -125,6 +125,87 @@ mod tests {
         static_web_server::Settings::get_unparsed(false, &args)
     }
 
+    #[cfg(feature = "forward-auth")]
+    #[test]
+    fn forward_auth_options_parse_from_cli_and_toml() {
+        let args = [
+            "static-web-server",
+            "--forward-auth-url",
+            "http://auth.local/verify",
+            "--forward-auth-request-headers",
+            "Cookie,Authorization",
+            "--forward-auth-response-headers",
+            "Remote-User,Remote-Groups",
+            "--forward-auth-timeout",
+            "7s",
+        ];
+        let settings = static_web_server::Settings::get_unparsed(false, &args).unwrap();
+        assert_eq!(
+            settings.general.forward_auth_url.as_deref(),
+            Some("http://auth.local/verify")
+        );
+        assert_eq!(
+            settings.general.forward_auth_request_headers,
+            "Cookie,Authorization"
+        );
+        assert_eq!(
+            settings.general.forward_auth_response_headers,
+            "Remote-User,Remote-Groups"
+        );
+        assert_eq!(settings.general.forward_auth_timeout, "7s");
+
+        let settings = settings_from_toml(
+            "[general]\n\
+             forward-auth-url = \"http://auth.local/verify\"\n\
+             forward-auth-request-headers = [\"Cookie\", \"X-Forwarded-Uri\"]\n\
+             forward-auth-response-headers = [\"Remote-User\"]\n\
+             forward-auth-timeout = \"3s\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            settings.general.forward_auth_url.as_deref(),
+            Some("http://auth.local/verify")
+        );
+        assert_eq!(
+            settings.general.forward_auth_request_headers,
+            "Cookie,X-Forwarded-Uri"
+        );
+        assert_eq!(
+            settings.general.forward_auth_response_headers,
+            "Remote-User"
+        );
+        assert_eq!(settings.general.forward_auth_timeout, "3s");
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sws.toml");
+        std::fs::write(
+            &config,
+            "[general]\n\
+             forward-auth-url = \"http://toml.local/verify\"\n\
+             forward-auth-request-headers = [\"Cookie\"]\n\
+             forward-auth-timeout = \"4s\"\n",
+        )
+        .unwrap();
+        let args = [
+            "static-web-server",
+            "--config-file",
+            config.to_str().unwrap(),
+            "--forward-auth-url",
+            "http://cli.local/verify",
+            "--forward-auth-request-headers",
+            "Authorization",
+            "--forward-auth-timeout",
+            "7s",
+        ];
+        let settings = static_web_server::Settings::get_unparsed(false, &args).unwrap();
+        assert_eq!(
+            settings.general.forward_auth_url.as_deref(),
+            Some("http://toml.local/verify")
+        );
+        assert_eq!(settings.general.forward_auth_request_headers, "Cookie");
+        assert_eq!(settings.general.forward_auth_timeout, "4s");
+    }
+
     fn settings_error(toml: &str) -> String {
         match settings_from_toml(toml) {
             Ok(_) => panic!("settings must be rejected:\n{toml}"),

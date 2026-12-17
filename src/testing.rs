@@ -103,6 +103,8 @@ pub mod fixtures {
             page_fallback_uri_path: None,
             #[cfg(feature = "basic-auth")]
             basic_auth: general.basic_auth,
+            #[cfg(feature = "forward-auth")]
+            forward_auth: None,
             access_log_format: (!general.access_log_format.is_empty()).then(|| {
                 crate::logger::AccessLogFormat::parse(&general.access_log_format).unwrap()
             }),
@@ -133,6 +135,20 @@ pub mod fixtures {
             #[cfg(feature = "mem-cache")]
             memory_cache: None,
             advanced_opts: advanced,
+        };
+
+        #[cfg(feature = "forward-auth")]
+        let opts = {
+            let mut opts = opts;
+            crate::forward_auth::init(
+                general.forward_auth_url.as_deref(),
+                &general.forward_auth_request_headers,
+                &general.forward_auth_response_headers,
+                &general.forward_auth_timeout,
+                &mut opts,
+            )
+            .expect("forward-auth fixture configuration must be valid");
+            opts
         };
 
         #[cfg(feature = "fallback-page")]

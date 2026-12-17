@@ -26,6 +26,9 @@ use crate::compression_static;
 #[cfg(feature = "basic-auth")]
 use crate::basic_auth;
 
+#[cfg(feature = "forward-auth")]
+use crate::forward_auth;
+
 #[cfg(feature = "fallback-page")]
 use crate::fallback_page;
 
@@ -134,6 +137,12 @@ impl RequestHandler {
                 // `Basic` HTTP Authorization Schema
                 #[cfg(feature = "basic-auth")]
                 if let Some(response) = basic_auth::pre_process(&self.opts, req) {
+                    return response.map(early);
+                }
+
+                // Forward authentication
+                #[cfg(feature = "forward-auth")]
+                if let Some(response) = forward_auth::pre_process(&self.opts, req).await {
                     return response.map(early);
                 }
 
@@ -312,6 +321,9 @@ impl RequestHandler {
 
                 // Append security headers
                 let resp = security_headers::post_process(&self.opts, req, resp)?;
+
+                #[cfg(feature = "forward-auth")]
+                let resp = forward_auth::post_process(req, resp);
 
                 Ok((resp, served_path, false))
             }
