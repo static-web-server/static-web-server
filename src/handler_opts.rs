@@ -107,6 +107,10 @@ pub struct RequestHandlerOpts {
     #[cfg(feature = "basic-auth")]
     #[cfg_attr(docsrs, doc(cfg(feature = "basic-auth")))]
     pub basic_auth: String,
+    /// Forward-authentication feature.
+    #[cfg(feature = "forward-auth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "forward-auth")))]
+    pub forward_auth: Option<crate::ForwardAuth>,
     /// Index files feature.
     pub index_files: Vec<String>,
     /// Compiled access log format.
@@ -194,6 +198,8 @@ impl Default for RequestHandlerOpts {
             page_fallback_uri_path: None,
             #[cfg(feature = "basic-auth")]
             basic_auth: String::new(),
+            #[cfg(feature = "forward-auth")]
+            forward_auth: None,
             index_files: vec!["index.html".into()],
             access_log_format: None,
             log_remote_address: false,

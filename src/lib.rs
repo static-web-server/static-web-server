@@ -90,6 +90,7 @@
 //! `directory-listing` | Activates the directory listing feature.
 //! [**Basic Authorization**](./features/basic-authentication.md) |
 //! `basic-auth` | Activates the Basic HTTP Authorization Schema feature.
+//! `forward-auth` | Activates HTTP forward authentication through an external service.
 //! [**Fallback Page**](./features/error-pages.md#fallback-page-for-use-with-client-routers) |
 //! `fallback-page` | Activates the Fallback Page feature.
 //! **Metrics** |
@@ -150,6 +151,8 @@ pub mod exts;
 #[cfg(feature = "fallback-page")]
 #[cfg_attr(docsrs, doc(cfg(feature = "fallback-page")))]
 pub mod fallback_page;
+#[cfg(feature = "forward-auth")]
+pub(crate) mod forward_auth;
 pub(crate) mod fs;
 pub mod handler;
 pub(crate) mod handler_opts;
@@ -195,6 +198,9 @@ pub mod testing;
 
 // Re-exports
 pub use error::*;
+#[cfg(feature = "forward-auth")]
+#[cfg_attr(docsrs, doc(cfg(feature = "forward-auth")))]
+pub use forward_auth::ForwardAuth;
 pub use server::Server;
 pub use settings::Settings;
 // Exposed for integration tests so they exercise the production

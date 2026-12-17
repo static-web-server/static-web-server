@@ -408,6 +408,26 @@ pub struct General {
     #[cfg_attr(docsrs, doc(cfg(feature = "basic-auth")))]
     pub basic_auth: Option<String>,
 
+    /// Forward-authentication service URL. Only plain HTTP endpoints are supported.
+    #[cfg(feature = "forward-auth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "forward-auth")))]
+    pub forward_auth_url: Option<String>,
+
+    /// Request headers to send to the forward-authentication service.
+    #[cfg(feature = "forward-auth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "forward-auth")))]
+    pub forward_auth_request_headers: Option<Vec<String>>,
+
+    /// Authentication response headers to add to successful file responses.
+    #[cfg(feature = "forward-auth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "forward-auth")))]
+    pub forward_auth_response_headers: Option<Vec<String>>,
+
+    /// Maximum time to wait for the forward-authentication service (for example, `5s`).
+    #[cfg(feature = "forward-auth")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "forward-auth")))]
+    pub forward_auth_timeout: Option<String>,
+
     /// File descriptor binding feature.
     pub fd: Option<usize>,
 

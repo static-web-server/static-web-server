@@ -204,6 +204,15 @@ impl Settings {
         #[cfg(feature = "basic-auth")]
         let mut basic_auth = opts.basic_auth;
 
+        #[cfg(feature = "forward-auth")]
+        let mut forward_auth_url = opts.forward_auth_url;
+        #[cfg(feature = "forward-auth")]
+        let mut forward_auth_request_headers = opts.forward_auth_request_headers;
+        #[cfg(feature = "forward-auth")]
+        let mut forward_auth_response_headers = opts.forward_auth_response_headers;
+        #[cfg(feature = "forward-auth")]
+        let mut forward_auth_timeout = opts.forward_auth_timeout;
+
         let mut fd = opts.fd;
         #[cfg(unix)]
         let mut unix_socket = opts.unix_socket.clone();
@@ -395,6 +404,22 @@ impl Settings {
                 #[cfg(feature = "basic-auth")]
                 if let Some(ref v) = general.basic_auth {
                     v.clone_into(&mut basic_auth)
+                }
+                #[cfg(feature = "forward-auth")]
+                if let Some(ref v) = general.forward_auth_url {
+                    forward_auth_url = Some(v.clone())
+                }
+                #[cfg(feature = "forward-auth")]
+                if let Some(ref v) = general.forward_auth_request_headers {
+                    forward_auth_request_headers = v.join(",")
+                }
+                #[cfg(feature = "forward-auth")]
+                if let Some(ref v) = general.forward_auth_response_headers {
+                    forward_auth_response_headers = v.join(",")
+                }
+                #[cfg(feature = "forward-auth")]
+                if let Some(v) = general.forward_auth_timeout {
+                    forward_auth_timeout = v
                 }
                 if let Some(v) = general.fd {
                     fd = Some(v)
@@ -725,6 +750,14 @@ impl Settings {
                 directory_listing_download,
                 #[cfg(feature = "basic-auth")]
                 basic_auth,
+                #[cfg(feature = "forward-auth")]
+                forward_auth_url,
+                #[cfg(feature = "forward-auth")]
+                forward_auth_request_headers,
+                #[cfg(feature = "forward-auth")]
+                forward_auth_response_headers,
+                #[cfg(feature = "forward-auth")]
+                forward_auth_timeout,
                 fd,
                 #[cfg(unix)]
                 unix_socket,

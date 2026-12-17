@@ -54,6 +54,7 @@ SWS is available for a variety of platforms like `Linux`, `macOS`, `Windows`, `F
 - Optional [directory listing](https://static-web-server.net/features/directory-listing/) with HTML and JSON output, plus `.tar.gz` download.
 - [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS) with preflight support.
 - [Basic HTTP authentication](https://static-web-server.net/features/basic-authentication/) (BCrypt).
+- Forward authentication through an external HTTP authentication service.
 - Custom response headers per file via glob patterns.
 - [URL rewrites and redirects](https://static-web-server.net/features/rewrites-and-redirects/) with placeholder replacement.
 - [Virtual hosting](https://static-web-server.net/features/virtual-hosting/) with per-host root directories.
@@ -73,6 +74,24 @@ SWS is available for a variety of platforms like `Linux`, `macOS`, `Windows`, `F
 ## Documentation
 
 Please refer to [The Documentation Website](https://static-web-server.net/) for more details about the API, usage and examples.
+
+### Forward authentication
+
+The default build includes the `forward-auth` feature. Set a verification URL to check requests before serving files:
+
+```toml
+[general]
+forward-auth-url = "http://auth-service:9091/api/verify"
+forward-auth-request-headers = ["Cookie", "Authorization", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Uri", "X-Forwarded-Method"]
+forward-auth-response-headers = ["Remote-User", "Remote-Groups", "Remote-Email"]
+forward-auth-timeout = "5s"
+```
+
+The server sends a `GET` request to the configured endpoint. It forwards the configured request headers, setting `X-Forwarded-Uri` and `X-Forwarded-Method` from the incoming request when those headers are selected. Successful `2xx` responses continue to file serving and may add selected auth response headers to the file response. Other statuses, headers, and bodies are relayed to the client. A connection failure returns `502 Bad Gateway`; a timeout while waiting for the auth service returns `504 Gateway Timeout`. Denial bodies are streamed and share the request deadline.
+
+Only plain HTTP auth-service URLs are supported. The URL and header lists are also available as `--forward-auth-*` options and `SERVER_FORWARD_AUTH_*` environment variables. Health probes and CORS preflight responses are handled before authentication.
+
+Forwarded proxy headers are copied from the incoming request unless they are `X-Forwarded-Uri` or `X-Forwarded-Method`, which SWS generates. Ensure any upstream proxy overwrites client-supplied forwarding headers before SWS receives them. Since the auth-service connection uses plain HTTP, run it only over a trusted network. A denial body is streamed; `HEAD` responses omit the body.
 
 ## Releases
 

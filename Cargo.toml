@@ -38,11 +38,11 @@ doc = false
 
 [features]
 # All features enabled by default
-default = ["compression", "http2", "tls-ring", "directory-listing", "directory-listing-download", "basic-auth", "fallback-page", "metrics", "mem-cache"]
+default = ["compression", "http2", "tls-ring", "directory-listing", "directory-listing-download", "basic-auth", "fallback-page", "forward-auth", "metrics", "mem-cache"]
 # Include all features (used when building SWS binaries)
 all = ["default", "experimental"]
 # Default feature set with the FIPS crypto provider in place of ring.
-default-fips = ["compression", "http2", "tls-fips", "directory-listing", "directory-listing-download", "basic-auth", "fallback-page", "metrics", "mem-cache"]
+default-fips = ["compression", "http2", "tls-fips", "directory-listing", "directory-listing-download", "basic-auth", "fallback-page", "forward-auth", "metrics", "mem-cache"]
 # All features with the FIPS crypto provider (used when building FIPS SWS binaries).
 all-fips = ["default-fips", "experimental"]
 # TLS base plumbing -- gates all TLS code via cfg(feature = "tls").
@@ -66,6 +66,8 @@ directory-listing = ["chrono"]
 directory-listing-download = ["async-tar",  "compression-gzip", "directory-listing"]
 # Basic HTTP Authorization
 basic-auth = ["bcrypt"]
+# HTTP forward authentication
+forward-auth = ["hyper/client", "hyper-util/client-legacy", "hyper-util/http1"]
 # Fallback Page
 fallback-page = []
 # Metrics endpoint with Prometheus integration
