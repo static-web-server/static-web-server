@@ -16,7 +16,12 @@ pub mod tests {
     use hyper::Request;
     use std::net::SocketAddr;
 
-    #[cfg(any(feature = "compression", feature = "compression-deflate"))]
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-deflate",
+        feature = "compression-brotli",
+        feature = "compression-zstd"
+    ))]
     use static_web_server::settings::CompressionLevel;
     use static_web_server::{
         settings::cli::General,
@@ -345,6 +350,251 @@ pub mod tests {
                     "{method} {path}"
                 );
             }
+        }
+    }
+
+    #[cfg(any(feature = "compression", feature = "compression-gzip"))]
+    #[tokio::test]
+    async fn compression_max_size_skips_oversized_responses() {
+        use http_body_util::BodyExt;
+
+        let file = std::fs::read("tests/fixtures/public/assets/index.html").unwrap();
+        let file_len = file.len() as u64;
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        // Exact limit: both GET and HEAD compress
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            compression: true,
+            compression_static: false,
+            compression_max_size: file_len,
+            ..opts.general
+        };
+        let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        for method in [hyper::Method::GET, hyper::Method::HEAD] {
+            let mut req = Request::new(());
+            *req.method_mut() = method.clone();
+            *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
+            req.headers_mut()
+                .insert(http::header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 200, "{method}");
+            assert_eq!(
+                res.headers().get("content-encoding"),
+                Some(&HeaderValue::from_static("gzip")),
+                "{method} at exact max size must compress"
+            );
+        }
+
+        // One byte smaller limit: both GET and HEAD serve uncompressed
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            compression: true,
+            compression_static: false,
+            compression_max_size: file_len - 1,
+            ..opts.general
+        };
+        let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        for method in [hyper::Method::GET, hyper::Method::HEAD] {
+            let mut req = Request::new(());
+            *req.method_mut() = method.clone();
+            *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
+            req.headers_mut()
+                .insert(http::header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 200, "{method}");
+            assert_eq!(
+                res.headers().get("content-encoding"),
+                None,
+                "{method} above max size must be sent uncompressed"
+            );
+            assert_eq!(res.headers()["content-length"], file_len.to_string());
+            if method == hyper::Method::GET {
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                assert_eq!(body.as_ref(), file.as_slice());
+            }
+        }
+    }
+
+    #[cfg(any(feature = "compression", feature = "compression-gzip"))]
+    #[tokio::test]
+    async fn compression_max_concurrent_limits_active_encoders() {
+        use http_body_util::BodyExt;
+
+        let file = std::fs::read("tests/fixtures/public/assets/index.html").unwrap();
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            compression: true,
+            compression_static: false,
+            compression_max_concurrent: 1,
+            ..opts.general
+        };
+        let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        let build_req = || {
+            let mut req = Request::new(());
+            *req.method_mut() = hyper::Method::GET;
+            *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
+            req.headers_mut()
+                .insert(http::header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+            req
+        };
+
+        // First request holds the only dynamic encoder slot until its body finishes
+        let mut req1 = build_req();
+        let res1 = req_handler.handle(&mut req1, remote_addr).await.unwrap();
+        assert_eq!(res1.status(), 200);
+        assert_eq!(res1.headers()["content-encoding"], "gzip");
+
+        // Second concurrent request arrives while slot is occupied -> uncompressed
+        let mut req2 = build_req();
+        let res2 = req_handler.handle(&mut req2, remote_addr).await.unwrap();
+        assert_eq!(res2.status(), 200);
+        assert_eq!(res2.headers().get("content-encoding"), None);
+        assert_eq!(res2.headers()["content-length"], file.len().to_string());
+        let body2 = res2.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body2.as_ref(), file.as_slice());
+
+        // Drain first response to release its encoder slot
+        let body1 = res1.into_body().collect().await.unwrap().to_bytes();
+        assert!(!body1.is_empty());
+
+        // Third request acquires the freed slot and compresses again
+        let mut req3 = build_req();
+        let res3 = req_handler.handle(&mut req3, remote_addr).await.unwrap();
+        assert_eq!(res3.status(), 200);
+        assert_eq!(res3.headers()["content-encoding"], "gzip");
+        let _ = res3.into_body().collect().await.unwrap();
+    }
+
+    #[cfg(any(feature = "compression", feature = "compression-gzip"))]
+    #[tokio::test]
+    async fn compression_max_concurrent_zero_allows_multiple_active_encoders() {
+        use http_body_util::BodyExt;
+
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            compression: true,
+            compression_static: false,
+            compression_max_concurrent: 0,
+            ..opts.general
+        };
+        let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        let mut active = Vec::new();
+        for _ in 0..4 {
+            let mut req = Request::new(());
+            *req.method_mut() = hyper::Method::GET;
+            *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
+            req.headers_mut()
+                .insert(http::header::ACCEPT_ENCODING, "gzip".parse().unwrap());
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 200);
+            assert_eq!(res.headers()["content-encoding"], "gzip");
+            active.push(res);
+        }
+        for res in active {
+            assert!(
+                !res.into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[cfg(any(feature = "compression", feature = "compression-brotli"))]
+    #[tokio::test]
+    async fn compression_brotli_handler_round_trip() {
+        use async_compression::tokio::bufread::BrotliDecoder;
+        use http_body_util::BodyExt;
+        use tokio::io::AsyncReadExt;
+
+        let expected = std::fs::read("tests/fixtures/public/assets/index.html").unwrap();
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        for level in [
+            CompressionLevel::Fastest,
+            CompressionLevel::Default,
+            CompressionLevel::Best,
+        ] {
+            let opts = fixture_settings("toml/handler_fixtures.toml");
+            let general = General {
+                compression: true,
+                compression_static: false,
+                compression_level: level,
+                ..opts.general
+            };
+            let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+            let mut req = Request::new(());
+            *req.method_mut() = hyper::Method::GET;
+            *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
+            req.headers_mut()
+                .insert(http::header::ACCEPT_ENCODING, "br".parse().unwrap());
+
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 200);
+            assert_eq!(res.headers()["content-encoding"], "br");
+
+            let encoded = res.into_body().collect().await.unwrap().to_bytes();
+            let mut decoded = Vec::new();
+            BrotliDecoder::new(encoded.as_ref())
+                .read_to_end(&mut decoded)
+                .await
+                .unwrap();
+            assert_eq!(decoded, expected, "{level:?}");
+        }
+    }
+
+    #[cfg(any(feature = "compression", feature = "compression-zstd"))]
+    #[tokio::test]
+    async fn compression_zstd_handler_round_trip() {
+        use async_compression::tokio::bufread::ZstdDecoder;
+        use http_body_util::BodyExt;
+        use tokio::io::AsyncReadExt;
+
+        let expected = std::fs::read("tests/fixtures/public/assets/index.html").unwrap();
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        for level in [
+            CompressionLevel::Fastest,
+            CompressionLevel::Default,
+            CompressionLevel::Best,
+        ] {
+            let opts = fixture_settings("toml/handler_fixtures.toml");
+            let general = General {
+                compression: true,
+                compression_static: false,
+                compression_level: level,
+                ..opts.general
+            };
+            let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+            let mut req = Request::new(());
+            *req.method_mut() = hyper::Method::GET;
+            *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
+            req.headers_mut()
+                .insert(http::header::ACCEPT_ENCODING, "zstd".parse().unwrap());
+
+            let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+            assert_eq!(res.status(), 200);
+            assert_eq!(res.headers()["content-encoding"], "zstd");
+
+            let encoded = res.into_body().collect().await.unwrap().to_bytes();
+            let mut decoded = Vec::new();
+            ZstdDecoder::new_for_http(encoded.as_ref())
+                .read_to_end(&mut decoded)
+                .await
+                .unwrap();
+            assert_eq!(decoded, expected, "{level:?}");
         }
     }
 }

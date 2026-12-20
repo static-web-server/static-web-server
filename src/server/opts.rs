@@ -230,9 +230,11 @@ pub(super) fn init(general: &General, advanced: Option<Advanced>) -> Result<Hand
         feature = "compression-brotli",
         feature = "compression-zstd",
     ))]
-    compression::init(
+    compression::init_with_limits(
         general.compression,
         general.compression_level,
+        general.compression_max_size,
+        general.compression_max_concurrent,
         &mut handler_opts,
     );
 

@@ -62,6 +62,24 @@ pub struct RequestHandlerOpts {
     ))]
     /// Compression level.
     pub compression_level: crate::settings::CompressionLevel,
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    /// Maximum response size in bytes eligible for dynamic compression (`0` means no limit).
+    pub compression_max_size: u64,
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    /// Optional concurrency limiter for simultaneous dynamic compression encoders.
+    pub compression_limiter: Option<crate::compression::CompressionLimiter>,
     /// Compression static feature.
     pub compression_static: bool,
     /// Directory listing feature.
@@ -171,6 +189,22 @@ impl Default for RequestHandlerOpts {
                 feature = "compression-deflate"
             ))]
             compression_level: crate::settings::CompressionLevel::Default,
+            #[cfg(any(
+                feature = "compression",
+                feature = "compression-gzip",
+                feature = "compression-brotli",
+                feature = "compression-zstd",
+                feature = "compression-deflate"
+            ))]
+            compression_max_size: 0,
+            #[cfg(any(
+                feature = "compression",
+                feature = "compression-gzip",
+                feature = "compression-brotli",
+                feature = "compression-zstd",
+                feature = "compression-deflate"
+            ))]
+            compression_limiter: None,
             #[cfg(feature = "directory-listing")]
             dir_listing: false,
             #[cfg(feature = "directory-listing")]

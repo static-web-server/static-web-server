@@ -18,6 +18,8 @@ cache-control-headers = true
 
 #### Auto Compression
 compression = true
+compression-max-size = 0
+compression-max-concurrent = 0
 
 #### Error pages
 page404 = "./404.html"

@@ -24,6 +24,17 @@ mod tests {
         assert_eq!(general.idle_timeout, Some(30));
         assert_eq!(general.max_header_size, Some(16384));
         assert_eq!(general.max_connections, Some(0));
+        #[cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        ))]
+        {
+            assert_eq!(general.compression_max_size, Some(0));
+            assert_eq!(general.compression_max_concurrent, Some(0));
+        }
 
         let advanced = settings.advanced.as_ref().unwrap();
         let virtual_hosts = advanced.virtual_hosts.as_ref().unwrap();
@@ -92,6 +103,37 @@ mod tests {
         ];
         let settings = static_web_server::Settings::get_unparsed(false, &args).unwrap();
         assert_eq!(settings.general.max_connections, 64);
+    }
+
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[test]
+    fn toml_compression_limits_override_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("sws.toml");
+        std::fs::write(
+            &config,
+            "[general]\ncompression-max-size = 4096\ncompression-max-concurrent = 4\n",
+        )
+        .unwrap();
+
+        let args = [
+            "static-web-server",
+            "--config-file",
+            config.to_str().unwrap(),
+            "--compression-max-size",
+            "512",
+            "--compression-max-concurrent",
+            "2",
+        ];
+        let settings = static_web_server::Settings::get_unparsed(false, &args).unwrap();
+        assert_eq!(settings.general.compression_max_size, 4096);
+        assert_eq!(settings.general.compression_max_concurrent, 4);
     }
 
     #[test]

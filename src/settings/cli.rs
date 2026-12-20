@@ -426,6 +426,48 @@ pub struct General {
     /// Compression level to apply for Gzip, Deflate, Brotli or Zstd compression.
     pub compression_level: super::CompressionLevel,
 
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[cfg_attr(
+        docsrs,
+        doc(cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        )))
+    )]
+    #[arg(long, default_value = "0", env = "SERVER_COMPRESSION_MAX_SIZE")]
+    /// Maximum response body size in bytes eligible for dynamic compression. Responses with a known `Content-Length` above this limit are sent uncompressed. Use `0` for no limit.
+    pub compression_max_size: u64,
+
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[cfg_attr(
+        docsrs,
+        doc(cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        )))
+    )]
+    #[arg(long, default_value = "0", env = "SERVER_COMPRESSION_MAX_CONCURRENT")]
+    /// Maximum number of concurrent dynamic compression encoders. Once reached, additional responses are sent uncompressed until an active encoder finishes. Use `0` for no limit.
+    pub compression_max_concurrent: usize,
+
     #[arg(
         long,
         default_value = "true",
@@ -885,6 +927,17 @@ mod default_tests {
         assert_eq!(general.idle_timeout, 30);
         assert_eq!(general.max_header_size, 16384);
         assert_eq!(general.max_connections, 0);
+        #[cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        ))]
+        {
+            assert_eq!(general.compression_max_size, 0);
+            assert_eq!(general.compression_max_concurrent, 0);
+        }
         #[cfg(feature = "tls")]
         assert_eq!(general.https_redirect_from_port, 8080);
         #[cfg(feature = "directory-listing")]
@@ -986,6 +1039,46 @@ mod default_tests {
             .unwrap();
 
         assert_eq!(argument.get_env(), Some(OsStr::new("SERVER_OPEN_PATH")));
+    }
+
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[test]
+    fn compression_limit_flags_parse_and_bind_env_vars() {
+        let general = General::try_parse_from([
+            "static-web-server",
+            "--compression-max-size",
+            "1048576",
+            "--compression-max-concurrent",
+            "16",
+        ])
+        .unwrap();
+        assert_eq!(general.compression_max_size, 1_048_576);
+        assert_eq!(general.compression_max_concurrent, 16);
+
+        let command = General::command();
+        let max_size_arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "compression_max_size")
+            .unwrap();
+        assert_eq!(
+            max_size_arg.get_env(),
+            Some(OsStr::new("SERVER_COMPRESSION_MAX_SIZE"))
+        );
+
+        let max_concurrent_arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "compression_max_concurrent")
+            .unwrap();
+        assert_eq!(
+            max_concurrent_arg.get_env(),
+            Some(OsStr::new("SERVER_COMPRESSION_MAX_CONCURRENT"))
+        );
     }
 }
 

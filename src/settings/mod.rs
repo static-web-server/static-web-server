@@ -163,6 +163,22 @@ impl Settings {
             feature = "compression-deflate"
         ))]
         let mut compression_level = opts.compression_level;
+        #[cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        ))]
+        let mut compression_max_size = opts.compression_max_size;
+        #[cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        ))]
+        let mut compression_max_concurrent = opts.compression_max_concurrent;
 
         let mut compression_static = opts.compression_static;
 
@@ -322,6 +338,26 @@ impl Settings {
                 ))]
                 if let Some(v) = general.compression_level {
                     compression_level = v
+                }
+                #[cfg(any(
+                    feature = "compression",
+                    feature = "compression-gzip",
+                    feature = "compression-brotli",
+                    feature = "compression-zstd",
+                    feature = "compression-deflate"
+                ))]
+                if let Some(v) = general.compression_max_size {
+                    compression_max_size = v
+                }
+                #[cfg(any(
+                    feature = "compression",
+                    feature = "compression-gzip",
+                    feature = "compression-brotli",
+                    feature = "compression-zstd",
+                    feature = "compression-deflate"
+                ))]
+                if let Some(v) = general.compression_max_concurrent {
+                    compression_max_concurrent = v
                 }
                 if let Some(v) = general.compression_static {
                     compression_static = v
@@ -644,6 +680,21 @@ impl Settings {
             );
         }
 
+        // Runtime validation: the compression concurrency limit is a Tokio semaphore
+        #[cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        ))]
+        if compression_max_concurrent > tokio::sync::Semaphore::MAX_PERMITS {
+            bail!(
+                "--compression-max-concurrent must be at most {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            );
+        }
+
         // Runtime validation: ANSI log output requires pretty format
         if log_with_ansi && log_format != logger::LogFormat::Pretty {
             bail!("--log-with-ansi requires --log-format=pretty");
@@ -692,6 +743,22 @@ impl Settings {
                     feature = "compression-deflate"
                 ))]
                 compression_level,
+                #[cfg(any(
+                    feature = "compression",
+                    feature = "compression-gzip",
+                    feature = "compression-brotli",
+                    feature = "compression-zstd",
+                    feature = "compression-deflate"
+                ))]
+                compression_max_size,
+                #[cfg(any(
+                    feature = "compression",
+                    feature = "compression-gzip",
+                    feature = "compression-brotli",
+                    feature = "compression-zstd",
+                    feature = "compression-deflate"
+                ))]
+                compression_max_concurrent,
                 compression_static,
                 page404,
                 page50x,
@@ -1014,6 +1081,37 @@ mod tests {
         let max = max.to_string();
         Settings::get_unparsed(false, &["static-web-server", "--max-connections", &max])
             .expect("max connections at the semaphore maximum should be accepted");
+    }
+
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[test]
+    fn compression_max_concurrent_rejects_values_above_semaphore_max() {
+        let max = tokio::sync::Semaphore::MAX_PERMITS;
+        let above = (max + 1).to_string();
+        let error = Settings::get_unparsed(
+            false,
+            &["static-web-server", "--compression-max-concurrent", &above],
+        )
+        .err()
+        .expect("compression max concurrent above the semaphore maximum should be rejected");
+
+        assert_eq!(
+            error.to_string(),
+            format!("--compression-max-concurrent must be at most {max}")
+        );
+
+        let max = max.to_string();
+        Settings::get_unparsed(
+            false,
+            &["static-web-server", "--compression-max-concurrent", &max],
+        )
+        .expect("compression max concurrent at the semaphore maximum should be accepted");
     }
 
     #[cfg(windows)]
