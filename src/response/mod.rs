@@ -12,7 +12,7 @@ use hyper::{Response, StatusCode};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Seek, SeekFrom};
 use std::path::Path;
 
 use crate::body::Body;
@@ -158,60 +158,43 @@ pub(crate) fn response_body(
     let content_type = content_type_for(path);
     let body = match file_body {
         FileBody::Stream(mut file) => {
-            if let Err(err) = file.seek(SeekFrom::Start(start)) {
+            #[cfg(feature = "mem-cache")]
+            let mem_opts = (sub_len == len)
+                .then(|| {
+                    build_mem_cache_opts(
+                        len,
+                        path,
+                        &content_type,
+                        modified,
+                        etag_value,
+                        memory_cache,
+                        representation,
+                    )
+                })
+                .flatten();
+
+            if start > 0
+                && let Err(err) = file.seek(SeekFrom::Start(start))
+            {
                 tracing::error!("seek file from start error: {:?}", err);
                 return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
+            let stream = FileStream::new(file, optimal_buf_size(meta), sub_len);
 
-            let buf_size = optimal_buf_size(meta);
-            let reader = BufReader::new(file).take(sub_len);
-
-            // Select the response body. The in-memory cache pipeline
-            // (`MemCacheFileStream`) is only used for **full-file**
-            // responses (no `Range` header) that fit within the
-            // configured size limit and when the path is valid UTF-8.
-            // Range requests and all other cases use the plain
-            // `FileStream` to avoid wasted allocations and to keep
-            // partial content out of the cache.
             #[cfg(feature = "mem-cache")]
-            let body = {
-                let is_full_response = sub_len == len;
-                let mem_opts = match (is_full_response, memory_cache, path.to_str()) {
-                    (true, Some(opts), Some(path_str)) if len <= opts.max_file_size => {
-                        Some(MemFileTempOpts::new(
-                            path_str.to_owned(),
-                            content_type.clone(),
-                            modified,
-                            etag_value.cloned(),
-                            representation.content_encoding,
-                            if representation.compression_static {
-                                crate::compression_static::precompressed_variants(path)
-                            } else {
-                                Box::default()
-                            },
-                        ))
-                    }
-                    _ => None,
-                };
-                match mem_opts {
-                    Some(mem_opts) => {
-                        tracing::debug!(
-                            "preparing `{}` to be inserted in-memory cache store",
-                            mem_opts.file_path.as_str(),
-                        );
-                        crate::body::stream(MemCacheFileStream::new(
-                            reader,
-                            buf_size,
-                            mem_opts,
-                            len as usize,
-                        ))
-                    }
-                    None => crate::body::stream(FileStream::new(reader, buf_size)),
+            let body = match mem_opts {
+                Some(mem_opts) => {
+                    tracing::debug!(
+                        "preparing `{}` to be inserted in-memory cache store",
+                        mem_opts.file_path.as_str(),
+                    );
+                    crate::body::stream(MemCacheFileStream::new(stream, mem_opts, len as usize))
                 }
+                None => crate::body::stream(stream),
             };
 
             #[cfg(not(feature = "mem-cache"))]
-            let body = crate::body::stream(FileStream::new(reader, buf_size));
+            let body = crate::body::stream(stream);
 
             body
         }
@@ -242,6 +225,36 @@ pub(crate) fn response_body(
     }
 
     Ok(resp)
+}
+
+#[cfg(feature = "mem-cache")]
+fn build_mem_cache_opts(
+    len: u64,
+    path: &Path,
+    content_type: &HeaderValue,
+    modified: Option<LastModified>,
+    etag_value: Option<&HeaderValue>,
+    memory_cache: Option<&MemCacheOpts>,
+    representation: Representation,
+) -> Option<MemFileTempOpts> {
+    let (Some(opts), Some(path_str)) = (memory_cache, path.to_str()) else {
+        return None;
+    };
+    if len > opts.max_file_size {
+        return None;
+    }
+    Some(MemFileTempOpts::new(
+        path_str.to_owned(),
+        content_type.clone(),
+        modified,
+        etag_value.cloned(),
+        representation.content_encoding,
+        if representation.compression_static {
+            crate::compression_static::precompressed_variants(path)
+        } else {
+            Box::default()
+        },
+    ))
 }
 
 #[cold]

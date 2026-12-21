@@ -2694,3 +2694,134 @@ mod dir_path_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod streaming_tests {
+    use headers::HeaderMap;
+    use http::{
+        Method, StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE},
+    };
+    use http_body_util::BodyExt;
+    use std::path::Path;
+
+    #[cfg(feature = "directory-listing")]
+    use static_web_server::directory_listing::DirListFmt;
+    use static_web_server::static_files::{self, HandleOpts};
+
+    async fn serve(
+        root: &Path,
+        method: &Method,
+        uri_path: &str,
+        range: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Vec<bytes::Bytes>) {
+        let mut headers = HeaderMap::new();
+        if let Some(val) = range {
+            headers.insert(RANGE, val.parse().unwrap());
+        }
+        let base_path = root.to_path_buf();
+        let resp = static_files::handle(&HandleOpts {
+            method,
+            headers: &headers,
+            base_path: &base_path,
+            uri_path,
+            uri_query: None,
+            rewritten_from: None,
+            index_files: &["index.html"],
+            #[cfg(feature = "mem-cache")]
+            memory_cache: None,
+            #[cfg(feature = "directory-listing")]
+            dir_listing: false,
+            #[cfg(feature = "directory-listing")]
+            dir_listing_order: 6,
+            #[cfg(feature = "directory-listing")]
+            dir_listing_format: &DirListFmt::Html,
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download: &[],
+            redirect_trailing_slash: true,
+            compression_static: false,
+            etag: true,
+            include_hidden: false,
+            follow_symlinks: true,
+        })
+        .await
+        .expect("static_files::handle failed")
+        .resp;
+
+        let (parts, mut body) = resp.into_parts();
+        let mut frames = Vec::new();
+        while let Some(frame) = body.frame().await {
+            if let Ok(data) = frame.expect("body frame error").into_data() {
+                frames.push(data);
+            }
+        }
+        (parts.status, parts.headers, frames)
+    }
+
+    #[tokio::test]
+    async fn streams_multi_chunk_file_and_ranges_at_zero_and_nonzero_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let payload: Vec<u8> = (0..200_000).map(|i| ((i * 31) % 251) as u8).collect();
+        std::fs::write(root.join("large.bin"), &payload).unwrap();
+
+        // Full GET (start == 0) streams in 64 KiB or 128 KiB chunks.
+        let (status, headers, frames) = serve(&root, &Method::GET, "/large.bin", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_LENGTH], "200000");
+        assert!(
+            (2..=4).contains(&frames.len()),
+            "expected 2 to 4 chunks for a 200 KB file, got {}",
+            frames.len()
+        );
+        assert!(frames.iter().all(|f| f.len() <= 128 * 1024));
+        let full: Vec<u8> = frames.into_iter().flat_map(|f| f.to_vec()).collect();
+        assert_eq!(full, payload);
+
+        // Partial range starting at 0 (skips seek).
+        let (status, headers, frames) =
+            serve(&root, &Method::GET, "/large.bin", Some("bytes=0-1023")).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[CONTENT_LENGTH], "1024");
+        assert_eq!(headers[CONTENT_RANGE], "bytes 0-1023/200000");
+        let start_slice: Vec<u8> = frames.into_iter().flat_map(|f| f.to_vec()).collect();
+        assert_eq!(start_slice, &payload[..1024]);
+
+        // Partial range starting at > 0 spanning a 64 KiB chunk boundary.
+        let (status, headers, frames) = serve(
+            &root,
+            &Method::GET,
+            "/large.bin",
+            Some("bytes=70000-149999"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[CONTENT_LENGTH], "80000");
+        assert_eq!(headers[CONTENT_RANGE], "bytes 70000-149999/200000");
+        let mid_slice: Vec<u8> = frames.into_iter().flat_map(|f| f.to_vec()).collect();
+        assert_eq!(mid_slice, &payload[70_000..150_000]);
+
+        // Suffix range near EOF.
+        let (status, headers, frames) =
+            serve(&root, &Method::GET, "/large.bin", Some("bytes=-500")).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[CONTENT_LENGTH], "500");
+        assert_eq!(headers[CONTENT_RANGE], "bytes 199500-199999/200000");
+        let tail_slice: Vec<u8> = frames.into_iter().flat_map(|f| f.to_vec()).collect();
+        assert_eq!(tail_slice, &payload[199_500..]);
+    }
+
+    #[tokio::test]
+    async fn streams_zero_byte_file_for_get_and_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("empty.txt"), b"").unwrap();
+
+        for method in [Method::GET, Method::HEAD] {
+            let (status, headers, frames) = serve(&root, &method, "/empty.txt", None).await;
+            assert_eq!(status, StatusCode::OK, "{method}");
+            assert_eq!(headers[CONTENT_LENGTH], "0", "{method}");
+            assert!(frames.is_empty(), "{method}");
+        }
+    }
+}

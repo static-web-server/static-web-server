@@ -1120,4 +1120,108 @@ mod tests {
         assert_eq!(cond_headers["etag"], hit_headers["etag"]);
         assert!(body.is_empty());
     }
+
+    #[tokio::test]
+    async fn cache_populates_for_zero_byte_single_chunk_and_multi_chunk_files() {
+        init_cache_store();
+        let single_chunk: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        let multi_chunk: Vec<u8> = (0..160 * 1024).map(|i| ((i * 17) % 251) as u8).collect();
+        let (_dir, root) = dirs_root(
+            &[],
+            &[
+                ("zero.bin", b""),
+                ("exact64k.bin", single_chunk.as_slice()),
+                ("multi160k.bin", multi_chunk.as_slice()),
+            ],
+        );
+        let mem_opts = MemCacheOpts::new(DEFAULT_MAX_FILE_SIZE);
+
+        for (uri, expected) in [
+            ("/zero.bin", &[][..]),
+            ("/exact64k.bin", single_chunk.as_slice()),
+            ("/multi160k.bin", multi_chunk.as_slice()),
+        ] {
+            let empty_headers = HeaderMap::new();
+            let opts = HandleOpts {
+                method: &Method::GET,
+                headers: &empty_headers,
+                base_path: &root,
+                uri_path: uri,
+                uri_query: None,
+                rewritten_from: None,
+                memory_cache: Some(&mem_opts),
+                #[cfg(feature = "directory-listing")]
+                dir_listing: false,
+                #[cfg(feature = "directory-listing")]
+                dir_listing_order: 6,
+                #[cfg(feature = "directory-listing")]
+                dir_listing_format: &DirListFmt::Html,
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download: &[],
+                redirect_trailing_slash: true,
+                compression_static: false,
+                etag: true,
+                include_hidden: true,
+                follow_symlinks: true,
+                index_files: &["index.html"],
+            };
+
+            let miss = static_files::handle(&opts).await.unwrap().resp;
+            assert_eq!(miss.status(), StatusCode::OK, "{uri}");
+            assert!(miss.headers().get("x-cache").is_none(), "{uri}");
+            let miss_body = miss.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(miss_body.as_ref(), expected, "{uri} miss body");
+
+            let hit = static_files::handle(&opts).await.unwrap().resp;
+            assert_eq!(hit.status(), StatusCode::OK, "{uri}");
+            assert_eq!(hit.headers()["x-cache"], "HIT", "{uri}");
+            let hit_body = hit.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(hit_body.as_ref(), expected, "{uri} hit body");
+        }
+
+        // A partial range on an uncached file does not populate the cache.
+        let (_dir2, root2) = dirs_root(&[], &[("ranged.bin", multi_chunk.as_slice())]);
+        let mut range_headers = HeaderMap::new();
+        range_headers.insert(RANGE, "bytes=70000-74095".parse().unwrap());
+        let range_opts = HandleOpts {
+            method: &Method::GET,
+            headers: &range_headers,
+            base_path: &root2,
+            uri_path: "/ranged.bin",
+            uri_query: None,
+            rewritten_from: None,
+            memory_cache: Some(&mem_opts),
+            #[cfg(feature = "directory-listing")]
+            dir_listing: false,
+            #[cfg(feature = "directory-listing")]
+            dir_listing_order: 6,
+            #[cfg(feature = "directory-listing")]
+            dir_listing_format: &DirListFmt::Html,
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download: &[],
+            redirect_trailing_slash: true,
+            compression_static: false,
+            etag: true,
+            include_hidden: true,
+            follow_symlinks: true,
+            index_files: &["index.html"],
+        };
+        let partial = static_files::handle(&range_opts).await.unwrap().resp;
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert!(partial.headers().get("x-cache").is_none());
+        let partial_body = partial.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(partial_body.as_ref(), &multi_chunk[70_000..74_096]);
+
+        // Subsequent full GET must still be a cache miss (partial content wasn't cached).
+        let empty_headers = HeaderMap::new();
+        let full_opts = HandleOpts {
+            headers: &empty_headers,
+            ..range_opts
+        };
+        let full = static_files::handle(&full_opts).await.unwrap().resp;
+        assert_eq!(full.status(), StatusCode::OK);
+        assert!(full.headers().get("x-cache").is_none());
+        let full_body = full.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(full_body.as_ref(), multi_chunk.as_slice());
+    }
 }
