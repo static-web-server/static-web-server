@@ -435,9 +435,9 @@ pub mod tests {
         };
         let req_handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
 
-        let build_req = || {
+        let build_req = |method| {
             let mut req = Request::new(());
-            *req.method_mut() = hyper::Method::GET;
+            *req.method_mut() = method;
             *req.uri_mut() = "http://localhost/assets/index.html".parse().unwrap();
             req.headers_mut()
                 .insert(http::header::ACCEPT_ENCODING, "gzip".parse().unwrap());
@@ -445,13 +445,13 @@ pub mod tests {
         };
 
         // First request holds the only dynamic encoder slot until its body finishes
-        let mut req1 = build_req();
+        let mut req1 = build_req(hyper::Method::GET);
         let res1 = req_handler.handle(&mut req1, remote_addr).await.unwrap();
         assert_eq!(res1.status(), 200);
         assert_eq!(res1.headers()["content-encoding"], "gzip");
 
         // Second concurrent request arrives while slot is occupied -> uncompressed
-        let mut req2 = build_req();
+        let mut req2 = build_req(hyper::Method::GET);
         let res2 = req_handler.handle(&mut req2, remote_addr).await.unwrap();
         assert_eq!(res2.status(), 200);
         assert_eq!(res2.headers().get("content-encoding"), None);
@@ -459,16 +459,37 @@ pub mod tests {
         let body2 = res2.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(body2.as_ref(), file.as_slice());
 
+        // HEAD has the header fields of that GET response
+        let mut head_req = build_req(hyper::Method::HEAD);
+        let head_res = req_handler
+            .handle(&mut head_req, remote_addr)
+            .await
+            .unwrap();
+        assert_eq!(head_res.status(), 200);
+        assert_eq!(head_res.headers().get("content-encoding"), None);
+        assert_eq!(head_res.headers()["content-length"], file.len().to_string());
+
         // Drain first response to release its encoder slot
         let body1 = res1.into_body().collect().await.unwrap().to_bytes();
         assert!(!body1.is_empty());
 
         // Third request acquires the freed slot and compresses again
-        let mut req3 = build_req();
+        let mut req3 = build_req(hyper::Method::GET);
         let res3 = req_handler.handle(&mut req3, remote_addr).await.unwrap();
         assert_eq!(res3.status(), 200);
         assert_eq!(res3.headers()["content-encoding"], "gzip");
         let _ = res3.into_body().collect().await.unwrap();
+
+        // HEAD is encoded again, and takes no slot: the next GET still gets it
+        let mut head_req = build_req(hyper::Method::HEAD);
+        let head_res = req_handler
+            .handle(&mut head_req, remote_addr)
+            .await
+            .unwrap();
+        assert_eq!(head_res.headers()["content-encoding"], "gzip");
+        let mut req4 = build_req(hyper::Method::GET);
+        let res4 = req_handler.handle(&mut req4, remote_addr).await.unwrap();
+        assert_eq!(res4.headers()["content-encoding"], "gzip");
     }
 
     #[cfg(any(feature = "compression", feature = "compression-gzip"))]

@@ -93,6 +93,11 @@ impl CompressionLimiter {
     fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
         self.0.clone().try_acquire_owned().ok()
     }
+
+    /// Whether every encoder slot is taken.
+    fn is_busy(&self) -> bool {
+        self.0.available_permits() == 0
+    }
 }
 
 /// Compressed response body that keeps its encoder slot until it is dropped.
@@ -311,6 +316,7 @@ pub fn auto(
 ///
 /// Responses whose known `Content-Length` exceeds `max_size` (when `max_size > 0`)
 /// or that arrive while all `limiter` slots are occupied are returned uncompressed.
+/// A `HEAD` response takes no slot.
 pub fn auto_with_limits(
     method: &Method,
     headers: &HeaderMap<HeaderValue>,
@@ -368,8 +374,14 @@ pub fn auto_with_limits(
 
         // A HEAD response has no content: send the header fields of the GET
         // response (RFC 9110, section 9.3.2) without encoding a body. The body
-        // is dropped too, or hyper derives the identity length from its size
+        // is dropped too, or hyper derives the identity length from its size.
+        // It takes no encoder slot, but its GET response isn't encoded while
+        // they are all busy
         if method.is_head() {
+            if limiter.is_some_and(CompressionLimiter::is_busy) {
+                tracing::debug!("skipping compression: all encoder slots are busy");
+                return Ok(resp);
+            }
             let (mut head, _) = resp.into_parts();
             let header = create_encoding_header(head.headers.remove(CONTENT_ENCODING), encoding);
             head.headers.remove(CONTENT_LENGTH);
@@ -870,7 +882,25 @@ mod tests {
         let second_bytes = second.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(second_bytes.len(), 1024);
 
-        // HEAD does not allocate an encoder and does not consume a concurrency slot
+        // HEAD has the header fields of that GET response
+        let head = auto_with_limits(
+            &Method::HEAD,
+            &headers,
+            CompressionLevel::Default,
+            0,
+            Some(&limiter),
+            text_response_with_size(1024),
+        )
+        .unwrap();
+        assert!(head.headers().get(CONTENT_ENCODING).is_none());
+        assert_eq!(head.headers()[CONTENT_LENGTH], "1024");
+
+        // Draining the first response releases the encoder and its permit
+        let first_bytes = first.into_body().collect().await.unwrap().to_bytes();
+        assert!(!first_bytes.is_empty());
+        assert_eq!(limiter.0.available_permits(), 1);
+
+        // HEAD is encoded again, and takes no slot
         let head = auto_with_limits(
             &Method::HEAD,
             &headers,
@@ -881,12 +911,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(head.headers()[CONTENT_ENCODING], "gzip");
+        assert!(head.headers().get(CONTENT_LENGTH).is_none());
         assert!(head.body().is_end_stream());
-        assert_eq!(limiter.0.available_permits(), 0);
-
-        // Draining the first response releases the encoder and its permit
-        let first_bytes = first.into_body().collect().await.unwrap().to_bytes();
-        assert!(!first_bytes.is_empty());
         assert_eq!(limiter.0.available_permits(), 1);
 
         // Subsequent GET compresses again

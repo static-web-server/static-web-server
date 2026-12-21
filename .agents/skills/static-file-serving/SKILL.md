@@ -44,7 +44,7 @@ brotli -q 11 -k dist/app.js && gzip -9 -k dist/app.js && zstd -19 -k dist/app.js
 - the client accepts a compiled-in encoding (`zstd`, `br`, `gzip`, `deflate`)
 - the MIME type is compressible
 - `Content-Length` is absent or ≥ **200 bytes** (`MIN_COMPRESS_SIZE`), and no more than `--compression-max-size` when that is set (default `0`, no limit)
-- an encoder slot is free when `--compression-max-concurrent` is set (default `0`, no limit). A slot is held until the body is dropped; `HEAD` needs none
+- an encoder slot is free when `--compression-max-concurrent` is set (default `0`, no limit). A slot is held until the body is dropped; `HEAD` takes none, but is not encoded while they are all busy
 
 `HEAD` gets the same `Content-Encoding` header as `GET` and no body. `--compression-level`: `fastest`, `default`, `best`; `default` is level 4 (gzip, deflate, brotli) or 3 (zstd).
 
