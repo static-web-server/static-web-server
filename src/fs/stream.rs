@@ -12,21 +12,24 @@ use std::io::{self, Read};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-/// Minimum read chunk size (64 KiB): LCM of common OS page sizes (4/16/64 KiB)
-/// and Windows `dwAllocationGranularity`, used as both floor and non-Unix fallback.
-const MIN_READ_BUF_SIZE: u64 = 64 * 1024;
+/// Read chunk size (64 KiB) for most filesystems, and for platforms that
+/// report no block size.
+const MIN_READ_BUF_SIZE: usize = 64 * 1024;
 
-/// Maximum read chunk size (128 KiB): honors ZFS 128 KiB `recordsize`, NFS
-/// `rsize`, and Linux 128 KiB readahead while capping runaway NFS/FUSE values
-/// and preventing 32-bit `usize` truncation.
-const MAX_READ_BUF_SIZE: u64 = 128 * 1024;
+/// Read chunk size (128 KiB) for filesystems that prefer large blocks, such as
+/// ZFS (`recordsize`) and NFS (`rsize`). Caps the 1 MiB and larger block sizes
+/// that NFS and FUSE can report.
+const MAX_READ_BUF_SIZE: usize = 128 * 1024;
 
-/// Streams up to `remaining` bytes from a [`Read`] source in bounded chunks.
+/// Streams up to `remaining` bytes from a [`Read`] source in chunks of up to
+/// `buf_size` bytes.
 ///
-/// Reads directly into a pre-sized `Vec<u8>` via `Read::take(to_read).read_to_end`
-/// so `std::fs::File` fills spare capacity through `BorrowedBuf` without
-/// zero-filling or an intermediate `BufReader` copy, then transfers ownership
-/// to [`Bytes`] with zero copies.
+/// Each chunk is read into the spare capacity of a `Vec<u8>` with
+/// `Read::take(n).read_to_end`, the only safe `std` API that fills
+/// uninitialized memory, and moves into [`Bytes`] without a copy.
+/// `read_to_end` starts at 8 KiB and doubles on every full read, so a 64 KiB
+/// chunk costs four `read(2)` calls. This still measured faster than one
+/// `read(2)` into a zero-filled buffer.
 #[derive(Debug)]
 pub(crate) struct FileStream<T> {
     reader: T,
@@ -38,10 +41,10 @@ impl<T> FileStream<T> {
     /// Creates a new stream reading at most `remaining` bytes in chunks of up
     /// to `buf_size` bytes.
     pub(crate) fn new(reader: T, buf_size: usize, remaining: u64) -> Self {
-        let buf_size = if remaining == 0 { 0 } else { buf_size.max(1) };
         Self {
             reader,
-            buf_size,
+            // A zero-sized chunk reads nothing and would end the stream early
+            buf_size: buf_size.max(1),
             remaining,
         }
     }
@@ -78,20 +81,21 @@ impl<T: Read + Unpin> Stream for FileStream<T> {
     }
 }
 
-/// Computes the read buffer size for streaming `sub_len` bytes of a file.
+/// Returns the read chunk size for a file: 128 KiB on a filesystem whose block
+/// size is at least that, 64 KiB otherwise.
 ///
-/// Clamps the filesystem block size into `[MIN_READ_BUF_SIZE, MAX_READ_BUF_SIZE]`
-/// aligned to `MIN_READ_BUF_SIZE` (64 KiB) in `u64`, then caps the result at
-/// `sub_len` so small files and narrow byte ranges do not over-allocate.
-pub(crate) fn optimal_buf_size(metadata: &Metadata, sub_len: u64) -> usize {
-    clamp_buf_size(block_size(metadata), sub_len)
+/// [`FileStream`] never allocates more than the bytes left to read, so the
+/// result needs no cap for small files and narrow byte ranges.
+pub(crate) fn optimal_buf_size(metadata: &Metadata) -> usize {
+    clamp_buf_size(block_size(metadata))
 }
 
-fn clamp_buf_size(blksize: u64, sub_len: u64) -> usize {
-    let clamped = blksize.clamp(MIN_READ_BUF_SIZE, MAX_READ_BUF_SIZE);
-    let aligned = clamped - (clamped % MIN_READ_BUF_SIZE);
-    // `aligned <= MAX_READ_BUF_SIZE` (128 KiB), so narrowing to `usize` cannot truncate.
-    aligned.min(sub_len) as usize
+fn clamp_buf_size(blksize: u64) -> usize {
+    if blksize >= MAX_READ_BUF_SIZE as u64 {
+        MAX_READ_BUF_SIZE
+    } else {
+        MIN_READ_BUF_SIZE
+    }
 }
 
 #[cfg(unix)]
@@ -102,7 +106,7 @@ fn block_size(metadata: &Metadata) -> u64 {
 
 #[cfg(not(unix))]
 fn block_size(_metadata: &Metadata) -> u64 {
-    MIN_READ_BUF_SIZE
+    MIN_READ_BUF_SIZE as u64
 }
 
 #[cfg(test)]
@@ -123,57 +127,54 @@ mod tests {
     }
 
     #[test]
-    fn clamp_buf_size_caps_and_aligns_large_blksize() {
-        let one_mib = 1024 * 1024;
-        assert_eq!(clamp_buf_size(128 * 1024, one_mib), 128 * 1024);
-        assert_eq!(clamp_buf_size(256 * 1024, one_mib), 128 * 1024);
-        assert_eq!(clamp_buf_size(1024 * 1024, one_mib), 128 * 1024);
-        assert_eq!(clamp_buf_size(1u64 << 32, one_mib), 128 * 1024);
-        assert_eq!(clamp_buf_size(u64::MAX, one_mib), 128 * 1024);
+    fn clamp_buf_size_caps_large_blksize() {
+        assert_eq!(clamp_buf_size(128 * 1024), 128 * 1024);
+        assert_eq!(clamp_buf_size(256 * 1024), 128 * 1024);
+        assert_eq!(clamp_buf_size(1024 * 1024), 128 * 1024);
+        assert_eq!(clamp_buf_size(1u64 << 32), 128 * 1024);
+        assert_eq!(clamp_buf_size(u64::MAX), 128 * 1024);
     }
 
     #[test]
-    fn clamp_buf_size_raises_small_and_aligns_odd_blksize() {
-        let one_mib = 1024 * 1024;
-        assert_eq!(clamp_buf_size(0, one_mib), 64 * 1024);
-        assert_eq!(clamp_buf_size(512, one_mib), 64 * 1024);
-        assert_eq!(clamp_buf_size(4_096, one_mib), 64 * 1024);
-        assert_eq!(clamp_buf_size(8_192, one_mib), 64 * 1024);
-        assert_eq!(clamp_buf_size(64 * 1024, one_mib), 64 * 1024);
-        // Non-multiple values (e.g. odd FUSE blksize) align down to 64 KiB.
-        assert_eq!(clamp_buf_size(64 * 1024 + 1, one_mib), 64 * 1024);
-        assert_eq!(clamp_buf_size(96 * 1024, one_mib), 64 * 1024);
-        assert_eq!(clamp_buf_size(128 * 1024 - 1, one_mib), 64 * 1024);
+    fn clamp_buf_size_raises_small_and_odd_blksize() {
+        assert_eq!(clamp_buf_size(0), 64 * 1024);
+        assert_eq!(clamp_buf_size(512), 64 * 1024);
+        assert_eq!(clamp_buf_size(4_096), 64 * 1024);
+        assert_eq!(clamp_buf_size(8_192), 64 * 1024);
+        assert_eq!(clamp_buf_size(64 * 1024), 64 * 1024);
+        assert_eq!(clamp_buf_size(64 * 1024 + 1), 64 * 1024);
+        assert_eq!(clamp_buf_size(96 * 1024), 64 * 1024);
+        assert_eq!(clamp_buf_size(128 * 1024 - 1), 64 * 1024);
     }
 
     #[test]
-    fn clamp_buf_size_caps_at_sub_len_and_handles_boundaries() {
-        assert_eq!(clamp_buf_size(4_096, 0), 0);
-        assert_eq!(clamp_buf_size(1024 * 1024, 0), 0);
-        assert_eq!(clamp_buf_size(4_096, 1), 1);
-        assert_eq!(clamp_buf_size(1024 * 1024, 512), 512);
-        assert_eq!(clamp_buf_size(4_096, 64 * 1024 - 1), 64 * 1024 - 1);
-        assert_eq!(clamp_buf_size(4_096, 64 * 1024), 64 * 1024);
-        assert_eq!(clamp_buf_size(4_096, 64 * 1024 + 1), 64 * 1024);
-        assert_eq!(clamp_buf_size(128 * 1024, 100 * 1024), 100 * 1024);
-        assert_eq!(clamp_buf_size(128 * 1024, 128 * 1024), 128 * 1024);
-        assert_eq!(clamp_buf_size(128 * 1024, 128 * 1024 + 1), 128 * 1024);
-    }
-
-    #[test]
-    fn optimal_buf_size_caps_range_to_sub_len() {
+    fn optimal_buf_size_ignores_file_len() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.bin");
-        std::fs::write(&path, vec![0xABu8; 256 * 1024]).unwrap();
+        std::fs::write(&path, b"tiny").unwrap();
         let meta = std::fs::metadata(&path).unwrap();
 
-        let full = optimal_buf_size(&meta, meta.len());
+        let size = optimal_buf_size(&meta);
         assert!(
-            full == 64 * 1024 || full == 128 * 1024,
-            "expected page-aligned 64 KiB or 128 KiB buffer, got {full}"
+            size == 64 * 1024 || size == 128 * 1024,
+            "expected a 64 KiB or 128 KiB buffer, got {size}"
         );
-        assert_eq!(optimal_buf_size(&meta, 500), 500);
-        assert_eq!(optimal_buf_size(&meta, 0), 0);
+    }
+
+    #[tokio::test]
+    async fn file_stream_allocates_no_more_than_remaining() {
+        let payload = vec![0x5Au8; 100_000];
+        let stream = FileStream::new(Cursor::new(payload), 64 * 1024, 70_000);
+        let chunks = collect_stream(stream).await.unwrap();
+        let sizes: Vec<_> = chunks.iter().map(Bytes::len).collect();
+        assert_eq!(sizes, [64 * 1024, 70_000 - 64 * 1024]);
+
+        // A `Bytes` built from a `Vec` keeps its allocation, so a unique
+        // handle converts back without a copy and exposes the capacity.
+        for chunk in chunks {
+            let len = chunk.len();
+            assert_eq!(Vec::from(chunk).capacity(), len);
+        }
     }
 
     #[tokio::test]
@@ -328,18 +329,10 @@ mod tests {
             })]
 
             #[test]
-            fn prop_clamp_buf_size_invariants(blksize in any::<u64>(), sub_len in any::<u64>()) {
-                let size = clamp_buf_size(blksize, sub_len);
-                let size_u64 = size as u64;
-                prop_assert!(size_u64 <= sub_len);
-                prop_assert!(size_u64 <= MAX_READ_BUF_SIZE);
-                prop_assert_eq!(size == 0, sub_len == 0);
-                if sub_len >= MIN_READ_BUF_SIZE {
-                    prop_assert!(size_u64 >= MIN_READ_BUF_SIZE);
-                    prop_assert_eq!(size_u64 % MIN_READ_BUF_SIZE, 0);
-                } else {
-                    prop_assert_eq!(size_u64, sub_len);
-                }
+            fn prop_clamp_buf_size_invariants(blksize in any::<u64>()) {
+                let size = clamp_buf_size(blksize);
+                prop_assert!(size == MIN_READ_BUF_SIZE || size == MAX_READ_BUF_SIZE);
+                prop_assert_eq!(size == MAX_READ_BUF_SIZE, blksize >= MAX_READ_BUF_SIZE as u64);
             }
 
             #[test]

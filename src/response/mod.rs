@@ -173,41 +173,30 @@ pub(crate) fn response_body(
                 })
                 .flatten();
 
-            #[cfg(feature = "mem-cache")]
-            let needs_stream = sub_len > 0 || mem_opts.is_some();
-            #[cfg(not(feature = "mem-cache"))]
-            let needs_stream = sub_len > 0;
-
-            if !needs_stream {
-                crate::body::empty()
-            } else {
-                if start > 0
-                    && let Err(err) = file.seek(SeekFrom::Start(start))
-                {
-                    tracing::error!("seek file from start error: {:?}", err);
-                    return Err(StatusCode::INTERNAL_SERVER_ERROR);
-                }
-
-                let buf_size = optimal_buf_size(meta, sub_len);
-                let stream = FileStream::new(file, buf_size, sub_len);
-
-                #[cfg(feature = "mem-cache")]
-                let body = match mem_opts {
-                    Some(mem_opts) => {
-                        tracing::debug!(
-                            "preparing `{}` to be inserted in-memory cache store",
-                            mem_opts.file_path.as_str(),
-                        );
-                        crate::body::stream(MemCacheFileStream::new(stream, mem_opts, len as usize))
-                    }
-                    None => crate::body::stream(stream),
-                };
-
-                #[cfg(not(feature = "mem-cache"))]
-                let body = crate::body::stream(stream);
-
-                body
+            if start > 0
+                && let Err(err) = file.seek(SeekFrom::Start(start))
+            {
+                tracing::error!("seek file from start error: {:?}", err);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
+            let stream = FileStream::new(file, optimal_buf_size(meta), sub_len);
+
+            #[cfg(feature = "mem-cache")]
+            let body = match mem_opts {
+                Some(mem_opts) => {
+                    tracing::debug!(
+                        "preparing `{}` to be inserted in-memory cache store",
+                        mem_opts.file_path.as_str(),
+                    );
+                    crate::body::stream(MemCacheFileStream::new(stream, mem_opts, len as usize))
+                }
+                None => crate::body::stream(stream),
+            };
+
+            #[cfg(not(feature = "mem-cache"))]
+            let body = crate::body::stream(stream);
+
+            body
         }
         FileBody::HeadOnly => crate::body::empty(),
     };

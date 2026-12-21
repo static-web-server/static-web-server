@@ -2765,13 +2765,14 @@ mod streaming_tests {
         let payload: Vec<u8> = (0..200_000).map(|i| ((i * 31) % 251) as u8).collect();
         std::fs::write(root.join("large.bin"), &payload).unwrap();
 
-        // Full GET (start == 0) streams in <= 128 KiB page-aligned chunks.
+        // Full GET (start == 0) streams in 64 KiB or 128 KiB chunks.
         let (status, headers, frames) = serve(&root, &Method::GET, "/large.bin", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[CONTENT_LENGTH], "200000");
         assert!(
-            frames.len() >= 2,
-            "expected multiple chunks for 200 KiB file"
+            (2..=4).contains(&frames.len()),
+            "expected 2 to 4 chunks for a 200 KB file, got {}",
+            frames.len()
         );
         assert!(frames.iter().all(|f| f.len() <= 128 * 1024));
         let full: Vec<u8> = frames.into_iter().flat_map(|f| f.to_vec()).collect();

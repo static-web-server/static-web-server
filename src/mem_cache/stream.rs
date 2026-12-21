@@ -10,33 +10,28 @@ use futures_util::Stream;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use crate::mem_cache::cache::{CACHE_STORE, MemFile, MemFileTempOpts};
 
-/// Wraps a chunk stream and, on successful completion, inserts the full file
-/// body into the global in-memory cache store.
+/// Wraps a chunk stream and inserts the full file body into the global
+/// in-memory cache store once all of it has been streamed.
 ///
 /// Only use this stream for **full-file** responses (no `Range` header).
 /// Range requests must use [`crate::fs::stream::FileStream`] directly so
 /// partial content is never cached.
-///
-/// Files delivered in a single chunk skip allocating `mem_buf` and share the
-/// yielded [`Bytes`] buffer via reference-counted clone instead of copying.
 #[derive(Debug)]
 pub(crate) struct MemCacheFileStream<S> {
     inner: S,
-    /// Expected total byte length of the file. The cache is populated only
-    /// when the accumulated byte count matches this value, guarding against
-    /// truncated reads (e.g. a file modified mid-stream).
+    /// Expected total byte length of the file. A body of any other length is
+    /// never cached, which guards against truncated reads (e.g. a file
+    /// modified mid-stream).
     file_size: usize,
-    /// Metadata to attach to the cache entry. Taken on completion or error.
+    /// Metadata to attach to the cache entry. Taken once the body is inserted
+    /// or can no longer be cached.
     mem_opts: Option<MemFileTempOpts>,
-    /// Accumulator for multi-chunk files. Allocated lazily so single-chunk
-    /// files avoid an extra buffer and copy.
-    mem_buf: Option<BytesMut>,
-    /// Whether at least one chunk has already been yielded.
-    received_any: bool,
+    /// Accumulator for files delivered in more than one chunk.
+    mem_buf: BytesMut,
 }
 
 impl<S> MemCacheFileStream<S> {
@@ -45,73 +40,34 @@ impl<S> MemCacheFileStream<S> {
             inner,
             file_size,
             mem_opts: Some(mem_opts),
-            mem_buf: None,
-            received_any: false,
+            mem_buf: BytesMut::new(),
         }
     }
-}
 
-impl<S: Stream<Item = io::Result<Bytes>> + Unpin> MemCacheFileStream<S> {
-    fn poll_next_with(
-        &mut self,
-        cx: &mut Context<'_>,
-        mut on_insert: impl FnMut(&mut Option<MemFileTempOpts>, Bytes),
-    ) -> Poll<Option<io::Result<Bytes>>> {
-        match Pin::new(&mut self.inner).poll_next(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(None) => {
-                // Safety net for zero-byte files (one `None` poll, no chunks)
-                // or streams that reach EOF with a complete accumulator.
-                if !self.received_any && self.file_size == 0 {
-                    on_insert(&mut self.mem_opts, Bytes::new());
-                } else {
-                    try_insert_buf(
-                        &mut self.mem_opts,
-                        &mut self.mem_buf,
-                        self.file_size,
-                        on_insert,
-                    );
-                }
-                self.mem_opts = None;
-                self.mem_buf = None;
-                Poll::Ready(None)
-            }
-            Poll::Ready(Some(Err(err))) => {
-                self.mem_opts = None;
-                self.mem_buf = None;
-                Poll::Ready(Some(Err(err)))
-            }
-            Poll::Ready(Some(Ok(chunk))) => {
-                if !self.received_any && chunk.len() == self.file_size {
-                    self.received_any = true;
-                    // Single-chunk fast path: share the `Bytes` buffer via
-                    // refcount clone instead of copying into `mem_buf`.
-                    on_insert(&mut self.mem_opts, chunk.clone());
-                    return Poll::Ready(Some(Ok(chunk)));
-                }
-                self.received_any = true;
-                if self.mem_opts.is_some() {
-                    let mem_buf = self
-                        .mem_buf
-                        .get_or_insert_with(|| BytesMut::with_capacity(self.file_size));
-                    mem_buf.extend_from_slice(&chunk);
-                    // Insert eagerly on the last chunk: hyper HTTP/1.1 may
-                    // finalize a `Content-Length` response without polling for
-                    // a trailing `None`.
-                    if mem_buf.len() >= self.file_size {
-                        try_insert_buf(
-                            &mut self.mem_opts,
-                            &mut self.mem_buf,
-                            self.file_size,
-                            on_insert,
-                        );
-                        self.mem_opts = None;
-                        self.mem_buf = None;
-                    }
-                }
-                Poll::Ready(Some(Ok(chunk)))
-            }
+    /// Adds `chunk` to the collected body and returns the cache entry once
+    /// exactly `file_size` bytes have arrived.
+    fn collect(&mut self, chunk: &Bytes) -> Option<(MemFileTempOpts, Bytes)> {
+        self.mem_opts.as_ref()?;
+
+        let len = self.mem_buf.len() + chunk.len();
+        if len < self.file_size {
+            // Reserves the whole body on the first chunk, a no-op afterwards
+            self.mem_buf.reserve(self.file_size - self.mem_buf.len());
+            self.mem_buf.extend_from_slice(chunk);
+            return None;
         }
+
+        let mem_opts = self.mem_opts.take()?;
+        let mut mem_buf = std::mem::take(&mut self.mem_buf);
+        if len > self.file_size {
+            return None;
+        }
+        // A file delivered in one chunk shares its buffer instead of copying it
+        if mem_buf.is_empty() {
+            return Some((mem_opts, chunk.clone()));
+        }
+        mem_buf.extend_from_slice(chunk);
+        Some((mem_opts, mem_buf.freeze()))
     }
 }
 
@@ -119,15 +75,28 @@ impl<S: Stream<Item = io::Result<Bytes>> + Unpin> Stream for MemCacheFileStream<
     type Item = io::Result<Bytes>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::into_inner(self).poll_next_with(cx, insert_entry)
+        let this = Pin::into_inner(self);
+        let item = ready!(Pin::new(&mut this.inner).poll_next(cx));
+        let entry = match &item {
+            // Inserted on the last chunk: hyper HTTP/1.1 may finalize a
+            // `Content-Length` response without polling for a trailing `None`
+            Some(Ok(chunk)) => this.collect(chunk),
+            Some(Err(_)) => {
+                this.mem_opts = None;
+                None
+            }
+            // An empty file ends without yielding a chunk
+            None => this.collect(&Bytes::new()),
+        };
+        if let Some((mem_opts, data)) = entry {
+            insert_entry(mem_opts, data);
+        }
+        Poll::Ready(item)
     }
 }
 
-/// Inserts `data` and `mem_opts` into the global cache store.
-///
-/// Calling this after `mem_opts` has already been taken is a no-op.
-fn insert_entry(mem_opts: &mut Option<MemFileTempOpts>, data: Bytes) {
-    let Some(opts) = mem_opts.take() else { return };
+/// Inserts `data` with its metadata into the global cache store.
+fn insert_entry(opts: MemFileTempOpts, data: Bytes) {
     let file_path = opts.file_path.as_str();
     tracing::debug!("file `{file_path}` inserted into in-memory cache store");
     let mem_file = Arc::new(MemFile::new(
@@ -140,24 +109,6 @@ fn insert_entry(mem_opts: &mut Option<MemFileTempOpts>, data: Bytes) {
     ));
     if let Some(store) = CACHE_STORE.get() {
         store.insert((file_path.into(), opts.content_encoding), mem_file);
-    }
-}
-
-/// Freezes `mem_buf` and inserts it into the global cache store when its length
-/// matches `file_size`. A different length indicates a truncated or mismatched
-/// read and must not be cached.
-fn try_insert_buf(
-    mem_opts: &mut Option<MemFileTempOpts>,
-    mem_buf: &mut Option<BytesMut>,
-    file_size: usize,
-    mut on_insert: impl FnMut(&mut Option<MemFileTempOpts>, Bytes),
-) {
-    let Some(buf) = mem_buf.as_ref() else { return };
-    if buf.len() != file_size {
-        return;
-    }
-    if let Some(buf) = mem_buf.take() {
-        on_insert(mem_opts, buf.freeze());
     }
 }
 
@@ -236,9 +187,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&first[..], &payload[..]);
-        // Single-chunk fast path never allocates `mem_buf` and inserts eagerly
-        // before a trailing `None` poll.
-        assert!(stream.mem_buf.is_none());
+        // A single chunk is inserted eagerly, before a trailing `None` poll.
         assert_eq!(cached_bytes(key).await.as_deref(), Some(payload.as_slice()));
 
         assert!(
@@ -299,56 +248,44 @@ mod tests {
 
     #[tokio::test]
     async fn errored_stream_is_not_cached() {
-        struct ErrStream {
-            sent_first: bool,
-        }
-        impl Stream for ErrStream {
-            type Item = io::Result<Bytes>;
-            fn poll_next(
-                mut self: Pin<&mut Self>,
-                _cx: &mut Context<'_>,
-            ) -> Poll<Option<Self::Item>> {
-                if !self.sent_first {
-                    self.sent_first = true;
-                    return Poll::Ready(Some(Ok(Bytes::from_static(b"part"))));
-                }
-                Poll::Ready(Some(Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "read failed",
-                ))))
-            }
-        }
-
         ensure_cache_store();
         let key = "/mem_stream_unit/errored.bin";
-        let stream = MemCacheFileStream::new(ErrStream { sent_first: false }, temp_opts(key), 8);
+        // The chunks after the error add up to the file size
+        let inner = futures_util::stream::iter([
+            Ok(Bytes::from_static(b"part")),
+            Err(io::Error::new(io::ErrorKind::UnexpectedEof, "read failed")),
+            Ok(Bytes::from_static(b"tail")),
+        ]);
+        let mut stream = MemCacheFileStream::new(inner, temp_opts(key), 8);
 
-        let err = drain_stream(stream).await.unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        let mut items = Vec::new();
+        while let Some(item) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
+            items.push(item.map_err(|err| err.kind()));
+        }
+        assert_eq!(
+            items,
+            [
+                Ok(Bytes::from_static(b"part")),
+                Err(io::ErrorKind::UnexpectedEof),
+                Ok(Bytes::from_static(b"tail")),
+            ]
+        );
         assert!(cached_bytes(key).await.is_none());
+    }
+
+    #[test]
+    fn collect_shares_single_chunk_buffer() {
+        let chunk = Bytes::from(vec![0x7Au8; 4_096]);
+        let mut stream = MemCacheFileStream::new((), temp_opts("/unused"), chunk.len());
+
+        let (_, data) = stream.collect(&chunk).expect("complete body");
+        assert_eq!(data.as_ptr(), chunk.as_ptr());
+        assert_eq!(data.len(), chunk.len());
     }
 
     mod prop_tests {
         use super::*;
         use proptest::prelude::*;
-        use std::io::Read;
-        use std::task::{Context, Poll, Waker};
-
-        struct SteppedReader {
-            data: Vec<u8>,
-            pos: usize,
-            step: usize,
-        }
-
-        impl Read for SteppedReader {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let end = (self.pos + self.step).min(self.data.len());
-                let n = (end - self.pos).min(buf.len());
-                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-                self.pos += n;
-                Ok(n)
-            }
-        }
 
         proptest! {
             #![proptest_config(ProptestConfig {
@@ -356,53 +293,36 @@ mod tests {
             })]
 
             #[test]
-            fn prop_mem_cache_stream_inserts_iff_complete(
+            fn prop_collect_returns_body_iff_complete(
                 payload in proptest::collection::vec(any::<u8>(), 0..=4_096),
-                buf_size in 1usize..=1_024,
+                chunk_size in 1usize..=1_024,
                 file_size in 0usize..=5_000,
-                step in 1usize..=512,
             ) {
-                let reader = SteppedReader {
-                    data: payload.clone(),
-                    pos: 0,
-                    step,
-                };
-                let inner = FileStream::new(reader, buf_size, file_size as u64);
-                let mut stream = MemCacheFileStream::new(
-                    inner,
-                    temp_opts("/mem_stream_prop/item.bin"),
-                    file_size,
-                );
-                let mut cx = Context::from_waker(Waker::noop());
-                let mut emitted = Vec::new();
-                let mut inserted: Option<Bytes> = None;
-                let mut insert_count = 0usize;
+                let mut stream =
+                    MemCacheFileStream::new((), temp_opts("/mem_stream_prop/item.bin"), file_size);
 
-                loop {
-                    match stream.poll_next_with(&mut cx, |opts, data| {
-                        if opts.take().is_some() {
-                            insert_count += 1;
-                            inserted = Some(data);
-                        }
-                    }) {
-                        Poll::Ready(Some(Ok(chunk))) => emitted.extend_from_slice(&chunk),
-                        Poll::Ready(Some(Err(err))) => {
-                            prop_assert!(false, "unexpected error: {err}");
-                        }
-                        Poll::Ready(None) => break,
-                        Poll::Pending => prop_assert!(false, "unexpected Pending"),
-                    }
+                // The chunks of the payload, then the empty one that stands for EOF
+                let chunks = payload.chunks(chunk_size).chain([&[][..]]);
+                let mut streamed = 0;
+                let mut entries = Vec::new();
+                // Whether the body already reached `file_size` or went past it
+                let mut settled = false;
+                for chunk in chunks {
+                    streamed += chunk.len();
+                    let entry = stream.collect(&Bytes::copy_from_slice(chunk));
+                    let completes = !settled && streamed == file_size;
+                    settled |= streamed >= file_size;
+                    prop_assert_eq!(entry.is_some(), completes);
+                    entries.extend(entry);
                 }
 
-                let expected_len = file_size.min(payload.len());
-                prop_assert_eq!(&emitted, &payload[..expected_len]);
-
-                if emitted.len() == file_size {
-                    prop_assert_eq!(insert_count, 1);
-                    prop_assert_eq!(inserted.as_deref(), Some(emitted.as_slice()));
-                } else {
-                    prop_assert_eq!(insert_count, 0);
-                    prop_assert!(inserted.is_none());
+                if let Some((_, data)) = entries.first() {
+                    prop_assert_eq!(&data[..], &payload[..file_size]);
+                }
+                prop_assert!(entries.len() <= 1);
+                if settled {
+                    prop_assert!(stream.mem_opts.is_none());
+                    prop_assert_eq!(stream.mem_buf.capacity(), 0);
                 }
             }
         }
