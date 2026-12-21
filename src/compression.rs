@@ -63,11 +63,14 @@ const BROTLI_UNKNOWN_LEN_WINDOW_BITS: i32 = 18;
 const BROTLI_WINDOW_GAP: u64 = 16;
 
 #[cfg(any(feature = "compression", feature = "compression-zstd"))]
+/// Zstd level of [`CompressionLevel::Default`].
+const ZSTD_DEFAULT_LEVEL: i32 = 3;
+#[cfg(any(feature = "compression", feature = "compression-zstd"))]
 /// Minimum Zstd sliding window exponent (`1 KiB`, `ZSTD_WINDOWLOG_MIN`).
 const ZSTD_MIN_WINDOW_LOG: u32 = 10;
 #[cfg(any(feature = "compression", feature = "compression-zstd"))]
-/// Maximum Zstd sliding window exponent (`1 MiB`), bounding encoder memory and staying within RFC 9659.
-const ZSTD_MAX_WINDOW_LOG: u32 = 20;
+/// Maximum Zstd sliding window exponent (`8 MiB`) that the HTTP `zstd` content coding allows (RFC 9659).
+const ZSTD_MAX_WINDOW_LOG: u32 = 23;
 #[cfg(any(feature = "compression", feature = "compression-zstd"))]
 /// Zstd sliding window exponent when `Content-Length` is absent (`256 KiB`).
 const ZSTD_UNKNOWN_LEN_WINDOW_LOG: u32 = 18;
@@ -172,6 +175,16 @@ fn content_length(headers: &HeaderMap<HeaderValue>) -> Option<u64> {
         .and_then(|v| v.parse::<u64>().ok())
 }
 
+/// Smallest `n` such that `2^n >= len`.
+#[cfg(any(
+    feature = "compression",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn ceil_log2(len: u64) -> u32 {
+    u64::BITS - len.saturating_sub(1).leading_zeros()
+}
+
 /// Computes the Brotli sliding window exponent (`lgwin`) for a response of
 /// `content_length` bytes, clamped to `10..=22` (`18` when unknown).
 #[cfg(any(feature = "compression", feature = "compression-brotli"))]
@@ -179,26 +192,45 @@ fn brotli_window_bits(content_length: Option<u64>) -> i32 {
     let Some(len) = content_length else {
         return BROTLI_UNKNOWN_LEN_WINDOW_BITS;
     };
-    let needed = len.saturating_add(BROTLI_WINDOW_GAP);
-    let bits = match needed.checked_next_power_of_two() {
-        Some(pow2) => pow2.trailing_zeros() as i32,
-        None => BROTLI_MAX_WINDOW_BITS,
-    };
-    bits.clamp(BROTLI_MIN_WINDOW_BITS, BROTLI_MAX_WINDOW_BITS)
+    (ceil_log2(len.saturating_add(BROTLI_WINDOW_GAP)) as i32)
+        .clamp(BROTLI_MIN_WINDOW_BITS, BROTLI_MAX_WINDOW_BITS)
 }
 
-/// Computes the Zstd `windowLog` exponent for a response of `content_length`
-/// bytes, clamped to `10..=20` (`18` when unknown).
+/// Returns the `windowLog`, `chainLog` and `hashLog` that Zstd uses at `level`
+/// for a source of unknown size, and whether the level's strategy is a binary
+/// tree (levels 1, [`ZSTD_DEFAULT_LEVEL`] and 22 of `ZSTD_defaultCParameters`).
 #[cfg(any(feature = "compression", feature = "compression-zstd"))]
-fn zstd_window_log(content_length: Option<u64>) -> u32 {
-    let Some(len) = content_length else {
-        return ZSTD_UNKNOWN_LEN_WINDOW_LOG;
-    };
-    let bits = match len.checked_next_power_of_two() {
-        Some(pow2) => pow2.trailing_zeros(),
-        None => ZSTD_MAX_WINDOW_LOG,
-    };
-    bits.clamp(ZSTD_MIN_WINDOW_LOG, ZSTD_MAX_WINDOW_LOG)
+fn zstd_level_params(level: CompressionLevel) -> (u32, u32, u32, bool) {
+    match level {
+        CompressionLevel::Fastest => (19, 13, 14, false),
+        CompressionLevel::Default => (21, 16, 17, false),
+        CompressionLevel::Best => (27, 27, 25, true),
+    }
+}
+
+/// Computes the Zstd `windowLog`, `chainLog` and `hashLog` for a response of
+/// `content_length` bytes (`256 KiB` when unknown) compressed at `level`.
+///
+/// Zstd fits the window and its two tables to the source only when it knows
+/// the source size (`ZSTD_adjustCParams_internal`), which a streaming encoder
+/// never does: every response gets what the level lists for an unbounded
+/// source, `640 MiB` of tables at level 22. This applies the same rule from
+/// `Content-Length`, so no value is ever above the level's own, and keeps the
+/// window within [`ZSTD_MAX_WINDOW_LOG`].
+#[cfg(any(feature = "compression", feature = "compression-zstd"))]
+fn zstd_params(level: CompressionLevel, content_length: Option<u64>) -> [CParameter; 3] {
+    let (window_log, chain_log, hash_log, binary_tree) = zstd_level_params(level);
+    let window_log = content_length
+        .map_or(ZSTD_UNKNOWN_LEN_WINDOW_LOG, ceil_log2)
+        .clamp(ZSTD_MIN_WINDOW_LOG, window_log.min(ZSTD_MAX_WINDOW_LOG));
+    // A binary tree keeps two chain entries per position of the window
+    let chain_log = chain_log.min(window_log + u32::from(binary_tree));
+    let hash_log = hash_log.min(window_log + 1);
+    [
+        CParameter::window_log(window_log),
+        CParameter::chain_log(chain_log),
+        CParameter::hash_log(hash_log),
+    ]
 }
 
 /// List of encodings that can be handled given enabled features.
@@ -545,16 +577,14 @@ pub fn zstd(
     body: Body,
     level: CompressionLevel,
 ) -> Response<Body> {
-    const DEFAULT_COMPRESSION_LEVEL: i32 = 3;
-
     tracing::trace!("compressing response body on the fly using ZSTD");
 
-    let window_log = zstd_window_log(content_length(&head.headers));
-    let level = level.into_algorithm_level(DEFAULT_COMPRESSION_LEVEL);
+    let params = zstd_params(level, content_length(&head.headers));
+    let level = level.into_algorithm_level(ZSTD_DEFAULT_LEVEL);
     let body = crate::body::stream(ReaderStream::new(ZstdEncoder::with_quality_and_params(
         StreamReader::new(body.into_data_stream()),
         level,
-        &[CParameter::window_log(window_log)],
+        &params,
     )));
     let header = create_encoding_header(head.headers.remove(CONTENT_ENCODING), ContentCoding::ZSTD);
     head.headers.remove(CONTENT_LENGTH);
@@ -1058,6 +1088,22 @@ mod zstd_tests {
     use hyper::Response;
     use tokio::io::AsyncReadExt as _;
 
+    const LEVELS: [CompressionLevel; 3] = [
+        CompressionLevel::Fastest,
+        CompressionLevel::Default,
+        CompressionLevel::Best,
+    ];
+
+    /// Decodes the `windowLog` of a frame header's `Window_Descriptor` (RFC 8878 §3.1.1.1.2).
+    fn parse_zstd_window_log(encoded: &[u8]) -> u32 {
+        assert_eq!(
+            encoded[4] & 0x20,
+            0,
+            "a single-segment frame has no window descriptor"
+        );
+        10 + u32::from(encoded[5] >> 3)
+    }
+
     async fn zstd_decode(encoded: &[u8]) -> Vec<u8> {
         let mut decoded = Vec::new();
         ZstdDecoder::new_for_http(encoded)
@@ -1072,47 +1118,119 @@ mod zstd_tests {
         pattern.iter().copied().cycle().take(len).collect()
     }
 
+    /// Encodes `payload` with [`zstd`] as a response that declares `content_length`.
+    async fn zstd_encode(
+        payload: &[u8],
+        content_length: Option<u64>,
+        level: CompressionLevel,
+    ) -> Bytes {
+        let mut resp = Response::new(body::full(payload.to_vec()));
+        resp.headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if let Some(len) = content_length {
+            resp.headers_mut().insert(CONTENT_LENGTH, len.into());
+        }
+        let (head, body) = resp.into_parts();
+
+        let encoded_resp = zstd(head, body, level);
+        assert_eq!(encoded_resp.headers()[CONTENT_ENCODING], "zstd");
+        assert!(encoded_resp.headers().get(CONTENT_LENGTH).is_none());
+        encoded_resp.into_body().collect().await.unwrap().to_bytes()
+    }
+
+    fn params(window_log: u32, chain_log: u32, hash_log: u32) -> [CParameter; 3] {
+        [
+            CParameter::window_log(window_log),
+            CParameter::chain_log(chain_log),
+            CParameter::hash_log(hash_log),
+        ]
+    }
+
     #[test]
-    fn zstd_window_log_derives_from_content_length() {
-        assert_eq!(zstd_window_log(None), 18);
-        assert_eq!(zstd_window_log(Some(0)), 10);
-        assert_eq!(zstd_window_log(Some(200)), 10);
-        assert_eq!(zstd_window_log(Some(1024)), 10);
-        assert_eq!(zstd_window_log(Some(1025)), 11);
-        assert_eq!(zstd_window_log(Some(4096)), 12);
-        assert_eq!(zstd_window_log(Some(65_536)), 16);
-        assert_eq!(zstd_window_log(Some(1 << 20)), 20);
-        assert_eq!(zstd_window_log(Some(1 << 24)), 20);
-        assert_eq!(zstd_window_log(Some(u64::MAX)), 20);
+    fn ceil_log2_rounds_up_to_the_next_power_of_two() {
+        assert_eq!(ceil_log2(0), 0);
+        assert_eq!(ceil_log2(1), 0);
+        assert_eq!(ceil_log2(2), 1);
+        assert_eq!(ceil_log2(1024), 10);
+        assert_eq!(ceil_log2(1025), 11);
+        assert_eq!(ceil_log2(1 << 63), 63);
+        assert_eq!(ceil_log2(u64::MAX), 64);
+    }
+
+    #[test]
+    fn zstd_params_fit_content_length_within_the_level() {
+        use CompressionLevel::{Best, Default, Fastest};
+
+        // The smallest window, with tables no larger than it needs
+        assert_eq!(zstd_params(Fastest, Some(0)), params(10, 10, 11));
+        assert_eq!(zstd_params(Default, Some(1024)), params(10, 10, 11));
+        assert_eq!(zstd_params(Best, Some(1024)), params(10, 11, 11));
+
+        assert_eq!(zstd_params(Fastest, Some(4608)), params(13, 13, 14));
+        assert_eq!(zstd_params(Default, Some(4608)), params(13, 13, 14));
+        assert_eq!(zstd_params(Best, Some(4608)), params(13, 14, 14));
+        assert_eq!(zstd_params(Best, Some(65_536)), params(16, 17, 17));
+        assert_eq!(zstd_params(Best, Some(65_537)), params(17, 18, 18));
+
+        // Unknown length
+        assert_eq!(zstd_params(Fastest, None), params(18, 13, 14));
+        assert_eq!(zstd_params(Default, None), params(18, 16, 17));
+        assert_eq!(zstd_params(Best, None), params(18, 19, 19));
+
+        // Never above the level's own values, nor the window of the HTTP coding
+        for len in [1 << 24, u64::MAX] {
+            assert_eq!(zstd_params(Fastest, Some(len)), params(19, 13, 14));
+            assert_eq!(zstd_params(Default, Some(len)), params(21, 16, 17));
+            assert_eq!(zstd_params(Best, Some(len)), params(23, 24, 24));
+        }
     }
 
     #[tokio::test]
-    async fn zstd_round_trip_every_window_log() {
+    async fn zstd_level_params_match_the_encoder_defaults() {
+        let payload = sample_bytes(4 * 1024);
+        // The smallest tables: the level's own take 640 MiB at `Best`
+        let tables = [CParameter::chain_log(6), CParameter::hash_log(6)];
+
+        for level in LEVELS {
+            let mut encoded = Vec::new();
+            ZstdEncoder::with_quality_and_params(
+                payload.as_slice(),
+                level.into_algorithm_level(ZSTD_DEFAULT_LEVEL),
+                &tables,
+            )
+            .read_to_end(&mut encoded)
+            .await
+            .unwrap();
+
+            let (window_log, ..) = zstd_level_params(level);
+            assert_eq!(
+                parse_zstd_window_log(&encoded),
+                window_log,
+                "Zstd no longer uses this window at {level:?}, update `zstd_level_params`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn zstd_round_trip_every_window_log_and_level() {
         let payload = sample_bytes(8 * 1024);
 
-        for expected_log in ZSTD_MIN_WINDOW_LOG..=ZSTD_MAX_WINDOW_LOG {
-            let declared_len = 1u64 << expected_log;
-            assert_eq!(zstd_window_log(Some(declared_len)), expected_log);
+        for level in LEVELS {
+            let (level_window_log, ..) = zstd_level_params(level);
 
-            let mut resp = Response::new(body::full(payload.clone()));
-            resp.headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            resp.headers_mut().insert(
-                CONTENT_LENGTH,
-                HeaderValue::from_str(&declared_len.to_string()).unwrap(),
-            );
-            let (head, body) = resp.into_parts();
-
-            let encoded_resp = zstd(head, body, CompressionLevel::Default);
-            assert_eq!(encoded_resp.headers()[CONTENT_ENCODING], "zstd");
-            assert!(encoded_resp.headers().get(CONTENT_LENGTH).is_none());
-
-            let encoded = encoded_resp.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(
-                zstd_decode(&encoded).await,
-                payload,
-                "Zstd decode mismatch at window_log={expected_log}"
-            );
+            for declared_log in ZSTD_MIN_WINDOW_LOG..=ZSTD_MAX_WINDOW_LOG + 1 {
+                let encoded = zstd_encode(&payload, Some(1 << declared_log), level).await;
+                assert_eq!(
+                    parse_zstd_window_log(&encoded),
+                    declared_log.min(level_window_log).min(ZSTD_MAX_WINDOW_LOG),
+                    "{level:?} window for a content-length of 2^{declared_log}"
+                );
+                assert_eq!(
+                    zstd_decode(&encoded).await,
+                    payload,
+                    "{level:?} decode mismatch for a content-length of 2^{declared_log}"
+                );
+            }
         }
     }
 
@@ -1120,18 +1238,13 @@ mod zstd_tests {
     async fn zstd_round_trip_unknown_content_length_and_all_levels() {
         let payload = sample_bytes(4 * 1024);
 
-        for level in [
-            CompressionLevel::Fastest,
-            CompressionLevel::Default,
-            CompressionLevel::Best,
-        ] {
-            let mut resp = Response::new(body::full(payload.clone()));
-            resp.headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            let (head, body) = resp.into_parts();
-
-            let encoded_resp = zstd(head, body, level);
-            let encoded = encoded_resp.into_body().collect().await.unwrap().to_bytes();
+        for level in LEVELS {
+            let encoded = zstd_encode(&payload, None, level).await;
+            assert_eq!(
+                parse_zstd_window_log(&encoded),
+                ZSTD_UNKNOWN_LEN_WINDOW_LOG,
+                "{level:?}"
+            );
             assert_eq!(zstd_decode(&encoded).await, payload, "{level:?}");
         }
     }

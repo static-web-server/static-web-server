@@ -123,6 +123,7 @@ Validate in `settings/` or `server/opts.rs`; fail startup with `bail!`/`with_con
 | `--index-files` | `index.html` |
 | `--log-level` (`-g`) / `--log-format` | `error` / `json` (`pretty` for development) |
 | `--compression` / `--compression-level` / `--compression-static` | `true` / `default` / `true` |
+| `--compression-max-size` / `--compression-max-concurrent` | `0` (no limit) |
 | `--cache-control-headers` / `--etag` / `--text-charset` | `true` |
 | `--redirect-trailing-slash` | `true` |
 | `--security-headers` | `true` when built with `tls`, else `false`. HSTS only with `--tls` |
