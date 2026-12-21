@@ -75,55 +75,31 @@ const ZSTD_MAX_WINDOW_LOG: u32 = 23;
 /// Zstd sliding window exponent when `Content-Length` is absent (`256 KiB`).
 const ZSTD_UNKNOWN_LEN_WINDOW_LOG: u32 = 18;
 
-/// Shared concurrency limiter for simultaneous dynamic compression encoders.
+/// Limit on the number of dynamic compression encoders running at the same time.
 #[derive(Clone, Debug)]
-pub struct CompressionLimiter {
-    slots: Arc<Semaphore>,
-    max: usize,
-}
+pub struct CompressionLimiter(Arc<Semaphore>);
 
 impl CompressionLimiter {
-    /// Creates a concurrency limiter allowing at most `max` active encoders,
-    /// or `None` when `max` is `0` (no limit).
+    /// Creates a limit of `max` encoders, or `None` for no limit when `max` is `0`.
     ///
-    /// Values above [`Semaphore::MAX_PERMITS`] are clamped so this constructor
-    /// cannot panic when called directly.
+    /// Values above [`Semaphore::MAX_PERMITS`], for which [`Semaphore::new`]
+    /// panics, are lowered to it.
     #[must_use]
     pub fn new(max: usize) -> Option<Self> {
-        if max == 0 {
-            return None;
-        }
-        let max = max.min(Semaphore::MAX_PERMITS);
-        Some(Self {
-            slots: Arc::new(Semaphore::new(max)),
-            max,
-        })
+        (max > 0).then(|| Self(Arc::new(Semaphore::new(max.min(Semaphore::MAX_PERMITS)))))
     }
 
-    /// Maximum number of concurrent dynamic encoders permitted.
-    #[must_use]
-    pub fn max(&self) -> usize {
-        self.max
-    }
-
-    /// Number of currently available encoder slots.
-    #[must_use]
-    pub fn available(&self) -> usize {
-        self.slots.available_permits()
-    }
-
-    /// Attempts to acquire an encoder permit without waiting.
-    pub(crate) fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.slots).try_acquire_owned().ok()
+    /// Takes a free encoder slot, which is released when the returned permit is dropped.
+    fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+        self.0.clone().try_acquire_owned().ok()
     }
 }
 
-/// Response body wrapper that holds a concurrency permit until the encoded
-/// stream finishes, errors, or is dropped.
+/// Compressed response body that keeps its encoder slot until it is dropped.
 struct PermitBody {
-    // Declared before `permit` so the encoder is dropped before the slot returns.
+    // Declared first, so the encoder is freed before its slot is released
     inner: Body,
-    permit: Option<OwnedSemaphorePermit>,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl http_body::Body for PermitBody {
@@ -131,17 +107,10 @@ impl http_body::Body for PermitBody {
     type Error = io::Error;
 
     fn poll_frame(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        let this = self.get_mut();
-        let poll = Pin::new(&mut this.inner).poll_frame(cx);
-        if matches!(poll, Poll::Ready(None | Some(Err(_)))) {
-            // Free the encoder before releasing the permit so active memory stays bounded
-            this.inner = crate::body::empty();
-            this.permit = None;
-        }
-        poll
+        Pin::new(&mut self.inner).poll_frame(cx)
     }
 
     fn is_end_stream(&self) -> bool {
@@ -153,18 +122,18 @@ impl http_body::Body for PermitBody {
     }
 }
 
-/// Attaches a concurrency permit to a compressed response body, if one was acquired.
-fn attach_permit(resp: Response<Body>, permit: Option<OwnedSemaphorePermit>) -> Response<Body> {
-    match permit {
-        Some(permit) => resp.map(|inner| {
-            PermitBody {
-                inner,
-                permit: Some(permit),
-            }
-            .boxed()
-        }),
-        None => resp,
-    }
+/// Makes a compressed response keep the encoder slot it was given, if any.
+fn hold_permit(resp: Response<Body>, permit: Option<OwnedSemaphorePermit>) -> Response<Body> {
+    let Some(permit) = permit else {
+        return resp;
+    };
+    resp.map(|inner| {
+        PermitBody {
+            inner,
+            _permit: permit,
+        }
+        .boxed()
+    })
 }
 
 /// Parses `Content-Length` as bytes when present and valid.
@@ -408,42 +377,36 @@ pub fn auto_with_limits(
             return Ok(Response::from_parts(head, crate::body::empty()));
         }
 
-        let permit = match limiter {
-            Some(limiter) => match limiter.try_acquire() {
-                Some(permit) => Some(permit),
-                None => {
-                    tracing::debug!(
-                        max_concurrent = limiter.max(),
-                        "skipping dynamic compression: concurrent encoder limit reached"
-                    );
-                    return Ok(resp);
-                }
-            },
-            None => None,
+        let permit = match limiter.map(CompressionLimiter::try_acquire) {
+            Some(None) => {
+                tracing::debug!("skipping compression: all encoder slots are busy");
+                return Ok(resp);
+            }
+            permit => permit.flatten(),
         };
 
         #[cfg(any(feature = "compression", feature = "compression-gzip"))]
         if encoding == ContentCoding::GZIP {
             let (head, body) = resp.into_parts();
-            return Ok(attach_permit(gzip(head, body, level), permit));
+            return Ok(hold_permit(gzip(head, body, level), permit));
         }
 
         #[cfg(any(feature = "compression", feature = "compression-deflate"))]
         if encoding == ContentCoding::DEFLATE {
             let (head, body) = resp.into_parts();
-            return Ok(attach_permit(deflate(head, body, level), permit));
+            return Ok(hold_permit(deflate(head, body, level), permit));
         }
 
         #[cfg(any(feature = "compression", feature = "compression-brotli"))]
         if encoding == ContentCoding::BROTLI {
             let (head, body) = resp.into_parts();
-            return Ok(attach_permit(brotli(head, body, level), permit));
+            return Ok(hold_permit(brotli(head, body, level), permit));
         }
 
         #[cfg(any(feature = "compression", feature = "compression-zstd"))]
         if encoding == ContentCoding::ZSTD {
             let (head, body) = resp.into_parts();
-            return Ok(attach_permit(zstd(head, body, level), permit));
+            return Ok(hold_permit(zstd(head, body, level), permit));
         }
 
         tracing::trace!(
@@ -878,8 +841,7 @@ mod tests {
     async fn compression_limiter_bypasses_when_saturated_and_releases_on_drain() {
         let limiter = CompressionLimiter::new(1).unwrap();
         let headers = accept_gzip_headers();
-        assert_eq!(limiter.max(), 1);
-        assert_eq!(limiter.available(), 1);
+        assert_eq!(limiter.0.available_permits(), 1);
 
         let first = auto_with_limits(
             &Method::GET,
@@ -891,7 +853,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first.headers()[CONTENT_ENCODING], "gzip");
-        assert_eq!(limiter.available(), 0);
+        assert_eq!(limiter.0.available_permits(), 0);
 
         // Second GET while the first encoder is active falls back to identity
         let second = auto_with_limits(
@@ -920,12 +882,12 @@ mod tests {
         .unwrap();
         assert_eq!(head.headers()[CONTENT_ENCODING], "gzip");
         assert!(head.body().is_end_stream());
-        assert_eq!(limiter.available(), 0);
+        assert_eq!(limiter.0.available_permits(), 0);
 
         // Draining the first response releases the encoder and its permit
         let first_bytes = first.into_body().collect().await.unwrap().to_bytes();
         assert!(!first_bytes.is_empty());
-        assert_eq!(limiter.available(), 1);
+        assert_eq!(limiter.0.available_permits(), 1);
 
         // Subsequent GET compresses again
         let third = auto_with_limits(
@@ -939,7 +901,7 @@ mod tests {
         .unwrap();
         assert_eq!(third.headers()[CONTENT_ENCODING], "gzip");
         drop(third);
-        assert_eq!(limiter.available(), 1);
+        assert_eq!(limiter.0.available_permits(), 1);
     }
 
     #[test]
@@ -955,9 +917,9 @@ mod tests {
             text_response_with_size(1024),
         )
         .unwrap();
-        assert_eq!(limiter.available(), 0);
+        assert_eq!(limiter.0.available_permits(), 0);
         drop(resp);
-        assert_eq!(limiter.available(), 1);
+        assert_eq!(limiter.0.available_permits(), 1);
     }
 }
 
