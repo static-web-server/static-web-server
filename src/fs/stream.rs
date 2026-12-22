@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
-/// Time after which reading a chunk counts as slow. From the page cache it takes a few
-/// microseconds.
+/// Time off the CPU after which reading a chunk counts as slow. From the page cache it takes a
+/// few microseconds.
 const SLOW_READ: Duration = Duration::from_micros(500);
 
 /// Chunks read on the blocking thread pool after the first slow read.
@@ -148,13 +148,31 @@ impl TimedRead {
     /// Reads up to `len` bytes, fewer only at the end of the file.
     fn new(reader: &mut impl Read, len: usize) -> Self {
         let start = Instant::now();
+        let cpu_start = thread_cpu_time();
         let mut buf = Vec::with_capacity(len);
         let res = reader.take(len as u64).read_to_end(&mut buf);
+        // Only time spent waiting counts: a read that keeps the CPU busy (a preempted thread
+        // aside) gains nothing from another thread.
+        let cpu_time = thread_cpu_time().saturating_sub(cpu_start);
         Self {
             res: res.map(|_| buf),
-            is_slow: start.elapsed() > SLOW_READ,
+            is_slow: start.elapsed().saturating_sub(cpu_time) > SLOW_READ,
         }
     }
+}
+
+/// CPU time used by the current thread. On Linux this is a system call, not a vDSO call.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn thread_cpu_time() -> Duration {
+    use rustix::time::{ClockId, clock_gettime};
+    let ts = clock_gettime(ClockId::ThreadCPUTime);
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// Without a thread CPU clock, all of a read's time counts as waiting.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn thread_cpu_time() -> Duration {
+    Duration::ZERO
 }
 
 impl<T: Read + Send + Unpin + 'static> Stream for FileStream<T> {

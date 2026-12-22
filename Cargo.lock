@@ -2122,6 +2122,7 @@ dependencies = [
  "prometheus",
  "proptest",
  "regex-lite",
+ "rustix",
  "rustls-pemfile",
  "rustls-pki-types",
  "serde",

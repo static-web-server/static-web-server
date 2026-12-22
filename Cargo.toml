@@ -129,6 +129,10 @@ signal-hook = { version = "0.4.1", features = ["extended-siginfo"] }
 signal-hook-tokio = { version = "0.4.0", features = ["futures-v0_3"], default-features = false }
 tokio-metrics-collector = { version = "0.3.1", optional = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# `use-libc-auxv`: the raw auxv/vDSO setup crashes under valgrind (CodSpeed CPU simulation)
+rustix = { version = "1.1.6", default-features = false, features = ["std", "time", "use-libc-auxv"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
 
