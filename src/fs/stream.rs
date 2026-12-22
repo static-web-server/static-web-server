@@ -61,11 +61,8 @@ pub(crate) struct FileStream<T> {
     reader: Option<T>,
     buf_size: usize,
     remaining: u64,
-    /// Chunks left to read on the blocking thread pool.
-    pool_reads: u32,
-    /// Value of `pool_reads` after a slow read.
-    pool_budget: u32,
-    task: Option<JoinHandle<(T, TimedRead)>>,
+    pool_reads: PoolReads,
+    task: Option<JoinHandle<TimedRead<T>>>,
 }
 
 impl<T> FileStream<T> {
@@ -77,8 +74,7 @@ impl<T> FileStream<T> {
             // A zero-sized chunk reads nothing and would end the stream early
             buf_size: buf_size.max(1),
             remaining,
-            pool_reads: 0,
-            pool_budget: 0,
+            pool_reads: PoolReads::default(),
             task: None,
         }
     }
@@ -87,43 +83,29 @@ impl<T> FileStream<T> {
 impl<T: Read + Send + 'static> FileStream<T> {
     /// Reads the next chunk, which is empty at the end of the file.
     fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Vec<u8>>> {
-        if let Some(mut reader) = self.reader.take() {
+        if let Some(reader) = self.reader.take() {
             let len = self.remaining.min(self.buf_size as u64) as usize;
             // Without a runtime there is no pool, and no other task to stall
-            let pool = (self.pool_reads > 0).then(Handle::try_current);
+            let pool = (self.pool_reads.left > 0).then(Handle::try_current);
             let Some(Ok(pool)) = pool else {
-                let read = TimedRead::new(&mut reader, len);
-                return Poll::Ready(self.finish_read(reader, read));
+                return Poll::Ready(self.finish_read(read_chunk(reader, len)));
             };
-            self.task = Some(pool.spawn_blocking(move || {
-                let read = TimedRead::new(&mut reader, len);
-                (reader, read)
-            }));
+            self.task = Some(pool.spawn_blocking(move || read_chunk(reader, len)));
         }
 
         let Some(task) = self.task.as_mut() else {
+            // A read that panicked took the reader with it, and its error ended the stream
             return Poll::Ready(Ok(Vec::new()));
         };
         let joined = ready!(Pin::new(task).poll(cx));
         self.task = None;
-        Poll::Ready(match joined {
-            Ok((reader, read)) => self.finish_read(reader, read),
-            Err(err) => Err(io::Error::other(err)),
-        })
+        Poll::Ready(self.finish_read(joined.map_err(io::Error::other)?))
     }
 
-    /// Takes the reader back and decides where the next chunk is read.
-    fn finish_read(&mut self, reader: T, read: TimedRead) -> io::Result<Vec<u8>> {
-        self.reader = Some(reader);
-        if !read.is_slow {
-            self.pool_reads = self.pool_reads.saturating_sub(1);
-            return read.res;
-        }
-        let left_pool_too_early = self.pool_reads == 0;
-        if left_pool_too_early {
-            self.pool_budget = (self.pool_budget * 2).clamp(POOL_READS, MAX_POOL_READS);
-        }
-        self.pool_reads = self.pool_budget;
+    /// Takes the reader back and counts the read.
+    fn finish_read(&mut self, read: TimedRead<T>) -> io::Result<Vec<u8>> {
+        self.reader = Some(read.reader);
+        self.pool_reads.record(read.is_slow);
         read.res
     }
 }
@@ -137,23 +119,49 @@ impl<T> Drop for FileStream<T> {
     }
 }
 
-/// Result of reading one chunk.
+/// Chunks that a [`FileStream`] reads on the blocking thread pool before it returns to the
+/// polling thread.
+#[derive(Debug, Default)]
+struct PoolReads {
+    /// Chunks left to read on the pool.
+    left: u32,
+    /// Value of `left` after a slow read.
+    budget: u32,
+}
+
+impl PoolReads {
+    /// Counts a read, which ran on the polling thread if no chunks were left.
+    fn record(&mut self, is_slow: bool) {
+        if !is_slow {
+            self.left = self.left.saturating_sub(1);
+            return;
+        }
+        let left_pool_too_early = self.left == 0;
+        if left_pool_too_early {
+            self.budget = (self.budget * 2).clamp(POOL_READS, MAX_POOL_READS);
+        }
+        self.left = self.budget;
+    }
+}
+
+/// A reader and the result of reading one chunk from it.
 #[derive(Debug)]
-struct TimedRead {
+struct TimedRead<T> {
+    reader: T,
     res: io::Result<Vec<u8>>,
     is_slow: bool,
 }
 
-impl TimedRead {
-    /// Reads up to `len` bytes, fewer only at the end of the file.
-    fn new(reader: &mut impl Read, len: usize) -> Self {
-        let start = Instant::now();
-        let mut buf = Vec::with_capacity(len);
-        let res = reader.take(len as u64).read_to_end(&mut buf);
-        Self {
-            res: res.map(|_| buf),
-            is_slow: start.elapsed() > SLOW_READ,
-        }
+/// Reads up to `len` bytes, fewer only at the end of the file.
+fn read_chunk<T: Read>(mut reader: T, len: usize) -> TimedRead<T> {
+    let mut buf = Vec::with_capacity(len);
+    let start = Instant::now();
+    let res = reader.by_ref().take(len as u64).read_to_end(&mut buf);
+    let is_slow = start.elapsed() > SLOW_READ;
+    TimedRead {
+        reader,
+        res: res.map(|_| buf),
+        is_slow,
     }
 }
 
@@ -401,11 +409,61 @@ mod tests {
         assert!(after.is_none());
     }
 
-    /// Records the thread of the last read. The first `slow_reads` reads are slow.
+    #[test]
+    fn pool_reads_follow_slow_reads() {
+        let mut pool_reads = PoolReads::default();
+        pool_reads.record(false);
+        assert_eq!(pool_reads.left, 0);
+        pool_reads.record(true);
+        assert_eq!(pool_reads.left, POOL_READS);
+        pool_reads.record(false);
+        assert_eq!(pool_reads.left, POOL_READS - 1);
+        pool_reads.record(true);
+        assert_eq!(pool_reads.left, POOL_READS);
+    }
+
+    #[test]
+    fn pool_reads_double_until_they_span_the_slow_reads() {
+        // The storage is waited for once every `period` chunks, as with a large readahead.
+        // Past `MAX_POOL_READS` every wait is on the polling thread.
+        let on_polling_thread = [
+            (1, 1),
+            (8, 1),
+            (9, 2),
+            (16, 2),
+            (17, 3),
+            (32, 3),
+            (33, 4),
+            (64, 4),
+            (65, 20),
+        ];
+        for (period, expected) in on_polling_thread {
+            let mut pool_reads = PoolReads::default();
+            let mut slow_on_polling_thread = 0;
+            for read in 0..period * 20 {
+                let is_slow = read % period == 0;
+                slow_on_polling_thread += u32::from(is_slow && pool_reads.left == 0);
+                pool_reads.record(is_slow);
+            }
+            assert_eq!(slow_on_polling_thread, expected, "period {period}");
+        }
+    }
+
+    /// Records the thread of each read. The first `slow_reads` reads are slow.
     struct ThreadReader {
         inner: Cursor<Vec<u8>>,
         slow_reads: usize,
-        thread: Arc<Mutex<Option<ThreadId>>>,
+        threads: Arc<Mutex<Vec<ThreadId>>>,
+    }
+
+    impl ThreadReader {
+        fn new(payload: Vec<u8>, slow_reads: usize) -> Self {
+            Self {
+                inner: Cursor::new(payload),
+                slow_reads,
+                threads: Arc::default(),
+            }
+        }
     }
 
     impl Read for ThreadReader {
@@ -414,7 +472,8 @@ mod tests {
                 self.slow_reads -= 1;
                 std::thread::sleep(SLOW_READ * 2);
             }
-            *self.thread.lock().unwrap() = Some(std::thread::current().id());
+            let thread = std::thread::current().id();
+            self.threads.lock().unwrap().push(thread);
             self.inner.read(buf)
         }
     }
@@ -423,21 +482,17 @@ mod tests {
     /// the blocking pool. That must match `pool_reads` even if a fast read takes long.
     async fn pooled_reads(len: usize, slow_reads: usize) -> Vec<bool> {
         let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        let thread = Arc::new(Mutex::new(None));
-        let reader = ThreadReader {
-            inner: Cursor::new(payload.clone()),
-            slow_reads,
-            thread: thread.clone(),
-        };
+        let reader = ThreadReader::new(payload.clone(), slow_reads);
+        let threads = reader.threads.clone();
         let mut stream = FileStream::new(reader, 1, len as u64);
         let (mut body, mut pooled) = (Vec::new(), Vec::new());
         loop {
-            let expected = stream.pool_reads > 0;
+            let expected = stream.pool_reads.left > 0;
             let Some(chunk) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await else {
                 break;
             };
             body.extend_from_slice(&chunk.unwrap());
-            let is_pooled = *thread.lock().unwrap() != Some(std::thread::current().id());
+            let is_pooled = threads.lock().unwrap().last() != Some(&std::thread::current().id());
             assert_eq!(is_pooled, expected);
             pooled.push(is_pooled);
         }
@@ -486,65 +541,10 @@ mod tests {
         assert!(next().await.is_none());
     }
 
-    /// Sleeps before the reads for which `is_slow` returns true, and records their threads.
-    struct PatternReader<F> {
-        inner: Cursor<Vec<u8>>,
-        reads: usize,
-        is_slow: F,
-        slow_threads: Arc<Mutex<Vec<ThreadId>>>,
-    }
-
-    impl<F: Fn(usize) -> bool> Read for PatternReader<F> {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if (self.is_slow)(self.reads) {
-                std::thread::sleep(SLOW_READ * 2);
-                let thread = std::thread::current().id();
-                self.slow_threads.lock().unwrap().push(thread);
-            }
-            self.reads += 1;
-            self.inner.read(buf)
-        }
-    }
-
-    #[tokio::test]
-    async fn file_stream_stays_on_blocking_pool_longer_when_slow_again() {
-        // The storage is waited for once every `period` chunks, as with a large readahead
-        for period in [2, 9, 16, 32, 64] {
-            let len = period * 20;
-            let slow_threads = Arc::new(Mutex::new(Vec::new()));
-            let reader = PatternReader {
-                inner: Cursor::new(vec![0; len]),
-                reads: 0,
-                is_slow: move |read| read % period == 0,
-                slow_threads: slow_threads.clone(),
-            };
-            collect_stream(FileStream::new(reader, 1, len as u64))
-                .await
-                .unwrap();
-
-            let polling_thread = std::thread::current().id();
-            let slow_threads = slow_threads.lock().unwrap();
-            let on_polling_thread = slow_threads.iter().filter(|&&t| t == polling_thread);
-            // One more each time the stream needs to stay twice as long
-            let doublings = period
-                .div_ceil(POOL_READS as usize)
-                .next_power_of_two()
-                .ilog2();
-            assert_eq!(slow_threads.len(), 20);
-            assert!(
-                on_polling_thread.count() <= 1 + doublings as usize,
-                "period {period}"
-            );
-        }
-    }
-
     #[test]
     fn file_stream_reads_on_polling_thread_without_runtime() {
-        let reader = ThreadReader {
-            inner: Cursor::new(vec![1, 2, 3]),
-            slow_reads: usize::MAX,
-            thread: Arc::default(),
-        };
+        let reader = ThreadReader::new(vec![1, 2, 3], usize::MAX);
+        let threads = reader.threads.clone();
         let mut stream = FileStream::new(reader, 1, 3);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let mut body = Vec::new();
@@ -552,6 +552,7 @@ mod tests {
             body.extend_from_slice(&chunk.unwrap());
         }
         assert_eq!(body, [1, 2, 3]);
+        assert_eq!(*threads.lock().unwrap(), [std::thread::current().id(); 3]);
     }
 
     #[test]
@@ -560,13 +561,8 @@ mod tests {
             .max_blocking_threads(1)
             .build()
             .unwrap();
-        let slow_threads = Arc::new(Mutex::new(Vec::new()));
-        let reader = PatternReader {
-            inner: Cursor::new(vec![0; 3]),
-            reads: 0,
-            is_slow: |_| true,
-            slow_threads: slow_threads.clone(),
-        };
+        let reader = ThreadReader::new(vec![0; 3], usize::MAX);
+        let threads = reader.threads.clone();
         let (release, blocked) = std::sync::mpsc::channel::<()>();
         rt.block_on(async {
             let pool_thread = tokio::task::spawn_blocking(move || blocked.recv().unwrap());
@@ -580,21 +576,26 @@ mod tests {
             pool_thread.await.unwrap();
         });
         drop(rt);
-        assert_eq!(slow_threads.lock().unwrap().len(), 1);
+        assert_eq!(threads.lock().unwrap().len(), 1);
+        assert_eq!(Arc::strong_count(&threads), 1, "reader is dropped");
+    }
+
+    async fn chunk_lens_on_blocking_pool(len: usize, remaining: u64) -> Vec<usize> {
+        let reader = ThreadReader::new(vec![7; len], usize::MAX);
+        let chunks = collect_stream(FileStream::new(reader, 8, remaining))
+            .await
+            .unwrap();
+        chunks.iter().map(Bytes::len).collect()
     }
 
     #[tokio::test]
     async fn file_stream_stops_at_remaining_on_blocking_pool() {
-        let reader = ThreadReader {
-            inner: Cursor::new(vec![7; 100]),
-            slow_reads: usize::MAX,
-            thread: Arc::default(),
-        };
-        let chunks = collect_stream(FileStream::new(reader, 8, 12))
-            .await
-            .unwrap();
-        let lens: Vec<usize> = chunks.iter().map(Bytes::len).collect();
-        assert_eq!(lens, [8, 4]);
+        assert_eq!(chunk_lens_on_blocking_pool(100, 12).await, [8, 4]);
+    }
+
+    #[tokio::test]
+    async fn file_stream_stops_on_early_eof_on_blocking_pool() {
+        assert_eq!(chunk_lens_on_blocking_pool(20, 40).await, [8, 8, 4]);
     }
 
     #[tokio::test]
@@ -660,7 +661,7 @@ mod tests {
                     pos: 0,
                     step,
                 };
-                // A slow read continues on the blocking pool, which needs a runtime
+                // After a read that happens to be slow, the runtime's blocking pool reads
                 let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
                 let mut stream = FileStream::new(reader, buf_size, remaining);
                 let chunks = rt.block_on(collect_stream(&mut stream)).unwrap();
