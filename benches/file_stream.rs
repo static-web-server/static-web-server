@@ -4,7 +4,23 @@ use http::{Method, header::RANGE};
 use http_body_util::BodyExt;
 use static_web_server::directory_listing::DirListFmt;
 use static_web_server::static_files::{self, HandleOpts};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+/// Polls `fut` without a Tokio runtime, where a file stream reads every chunk on the
+/// polling thread, as it does for cached files in production.
+///
+/// CodSpeed's CPU simulation stretches some reads past the stream's slow-read limit. With
+/// a runtime, the stream would move those reads to the blocking pool, and the benchmark
+/// would measure thread handoffs that depend on timing.
+fn block_on<F: Future>(fut: F) -> F::Output {
+    match pin!(fut).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("a file stream waited without a runtime"),
+    }
+}
 
 async fn stream_file(base_path: &PathBuf, uri_path: &str, headers: &HeaderMap) -> usize {
     let resp = static_files::handle(&HandleOpts {
@@ -41,10 +57,6 @@ async fn stream_file(base_path: &PathBuf, uri_path: &str, headers: &HeaderMap) -
 }
 
 fn file_stream_benchmark(c: &mut Criterion) {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("tokio runtime");
-
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().canonicalize().expect("canonicalize");
     let size_4k = 4 * 1024;
@@ -59,41 +71,39 @@ fn file_stream_benchmark(c: &mut Criterion) {
     range_headers.insert(RANGE, "bytes=65536-131071".parse().expect("range header"));
 
     // Warm the containment cache and OS page cache before timing.
-    rt.block_on(async {
-        assert_eq!(
-            stream_file(&root, "/payload_4k.bin", &empty_headers).await,
-            size_4k
-        );
-        assert_eq!(
-            stream_file(&root, "/payload_64k.bin", &empty_headers).await,
-            size_64k
-        );
-        assert_eq!(
-            stream_file(&root, "/payload_1m.bin", &empty_headers).await,
-            size_1m
-        );
-    });
+    assert_eq!(
+        block_on(stream_file(&root, "/payload_4k.bin", &empty_headers)),
+        size_4k
+    );
+    assert_eq!(
+        block_on(stream_file(&root, "/payload_64k.bin", &empty_headers)),
+        size_64k
+    );
+    assert_eq!(
+        block_on(stream_file(&root, "/payload_1m.bin", &empty_headers)),
+        size_1m
+    );
 
     let mut group = c.benchmark_group("file_stream");
 
     group.throughput(Throughput::Bytes(size_4k as u64));
     group.bench_function("disk_4k", |b| {
-        b.iter(|| rt.block_on(stream_file(&root, "/payload_4k.bin", &empty_headers)))
+        b.iter(|| block_on(stream_file(&root, "/payload_4k.bin", &empty_headers)))
     });
 
     group.throughput(Throughput::Bytes(size_64k as u64));
     group.bench_function("disk_64k", |b| {
-        b.iter(|| rt.block_on(stream_file(&root, "/payload_64k.bin", &empty_headers)))
+        b.iter(|| block_on(stream_file(&root, "/payload_64k.bin", &empty_headers)))
     });
 
     group.throughput(Throughput::Bytes(size_1m as u64));
     group.bench_function("disk_1m", |b| {
-        b.iter(|| rt.block_on(stream_file(&root, "/payload_1m.bin", &empty_headers)))
+        b.iter(|| block_on(stream_file(&root, "/payload_1m.bin", &empty_headers)))
     });
 
     group.throughput(Throughput::Bytes(size_64k as u64));
     group.bench_function("range_64k_nonzero_offset", |b| {
-        b.iter(|| rt.block_on(stream_file(&root, "/payload_1m.bin", &range_headers)))
+        b.iter(|| block_on(stream_file(&root, "/payload_1m.bin", &range_headers)))
     });
 
     group.finish();
