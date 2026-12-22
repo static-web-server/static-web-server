@@ -89,7 +89,8 @@ impl<T: Read + Send + 'static> FileStream<T> {
     /// Reads the next chunk, which is empty at the end of the file.
     fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Vec<u8>>> {
         if let Some(reader) = self.reader.take() {
-            let len = self.remaining.min(self.buf_size as u64) as usize;
+            let len = usize::try_from(self.remaining)
+                .map_or(self.buf_size, |remaining| remaining.min(self.buf_size));
             // Without a runtime there is no pool, and no other task to stall
             let pool = (self.pool_reads.left > 0).then(Handle::try_current);
             let Some(Ok(pool)) = pool else {

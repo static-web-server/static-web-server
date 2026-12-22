@@ -41,8 +41,7 @@ pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
 /// so that no process-wide default is installed.
 #[cfg(all(feature = "tls-ring", not(feature = "tls-fips")))]
 pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
-    // rustls 0.23.48+ deprecates ring::default_provider(); older 0.23.x does not.
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "deprecated since rustls 0.23.48")]
     Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
 }
 

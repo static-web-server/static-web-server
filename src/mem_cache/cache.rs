@@ -339,7 +339,12 @@ impl MemFile {
                             body::empty()
                         } else if is_partial {
                             // Zero-copy slice (O(1), shared buffer).
-                            body::full(self.data.slice(start as usize..end as usize))
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "the range is within the length of `data`"
+                            )]
+                            let range = start as usize..end as usize;
+                            body::full(self.data.slice(range))
                         } else {
                             // Zero-copy clone (refcount bump).
                             body::full(self.data.clone())

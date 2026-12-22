@@ -188,7 +188,12 @@ pub(crate) fn response_body(
                         "preparing `{}` to be inserted in-memory cache store",
                         mem_opts.file_path.as_str(),
                     );
-                    crate::body::stream(MemCacheFileStream::new(stream, mem_opts, len as usize))
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "`build_mem_cache_opts` rejects a file above `max-file-size`"
+                    )]
+                    let file_size = len as usize;
+                    crate::body::stream(MemCacheFileStream::new(stream, mem_opts, file_size))
                 }
                 None => crate::body::stream(stream),
             };

@@ -13,9 +13,9 @@ macro_rules! define_content_coding {
         /// [`Accept-Encoding`](super::AcceptEncoding)
         ///
         /// [RFC7231](https://www.iana.org/assignments/http-parameters/http-parameters.xhtml)
+        #[expect(clippy::upper_case_acronyms, reason = "named after the header values")]
         pub enum ContentCoding {
             $(
-                #[allow(clippy::upper_case_acronyms)]
                 #[doc = $str]
                 $coding,
             )+
@@ -90,7 +90,6 @@ impl ContentCoding {
             Self::GZIP => 4,
             Self::BROTLI => 5,
             Self::ZSTD => 6,
-            _ => 0,
         }
     }
 }

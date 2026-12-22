@@ -49,6 +49,7 @@ pub async fn wait_for_signals(
                     first_tx.send(()).await.ok();
                     break;
                 }
+                #[expect(clippy::unreachable, reason = "no other signal is registered")]
                 _ => unreachable!(),
             }
         }

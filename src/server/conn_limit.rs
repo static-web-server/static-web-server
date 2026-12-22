@@ -46,6 +46,7 @@ impl ConnLimit {
     }
 
     /// Wait for a free connection slot, which is released when the returned permit is dropped.
+    #[expect(clippy::unreachable, reason = "nothing closes the semaphore")]
     pub(crate) async fn acquire(&self) -> OwnedSemaphorePermit {
         if let Ok(permit) = self.slots.clone().try_acquire_owned() {
             return permit;
