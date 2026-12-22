@@ -77,6 +77,24 @@ pub mod fixtures {
                 feature = "compression-deflate"
             ))]
             compression_level: general.compression_level,
+            #[cfg(any(
+                feature = "compression",
+                feature = "compression-gzip",
+                feature = "compression-brotli",
+                feature = "compression-zstd",
+                feature = "compression-deflate"
+            ))]
+            compression_max_size: general.compression_max_size,
+            #[cfg(any(
+                feature = "compression",
+                feature = "compression-gzip",
+                feature = "compression-brotli",
+                feature = "compression-zstd",
+                feature = "compression-deflate"
+            ))]
+            compression_limiter: crate::compression::CompressionLimiter::new(
+                general.compression_max_concurrent,
+            ),
             #[cfg(feature = "directory-listing")]
             dir_listing: general.directory_listing,
             #[cfg(feature = "directory-listing")]

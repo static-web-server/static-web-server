@@ -7,14 +7,20 @@ edition = "2021"
 [dependencies]
 static-web-server = { version = "3.0.0-beta.1", path = "../", features = ["default", "basic-auth"] }
 criterion = { version = "5.0.1", package = "codspeed-criterion-compat" }
+bytes = "1.12.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server", "client"] }
+http-body-util = "0.1"
 headers = "0.4"
 http = "1"
 regex-lite = "0.1"
 aho-corasick = "1.1"
-http-body-util = "0.1"
 tempfile = "3"
 tokio = { version = "1", default-features = false, features = ["rt"] }
+
+[[bench]]
+name = "compression"
+path = "compression.rs"
+harness = false
 
 [[bench]]
 name = "control_headers"

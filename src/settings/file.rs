@@ -329,6 +329,46 @@ pub struct General {
     )]
     pub compression_level: Option<CompressionLevel>,
 
+    /// Maximum response size in bytes eligible for dynamic compression (`0` means no limit).
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[cfg_attr(
+        docsrs,
+        doc(cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        )))
+    )]
+    pub compression_max_size: Option<u64>,
+
+    /// Maximum number of concurrent dynamic compression encoders (`0` means no limit).
+    #[cfg(any(
+        feature = "compression",
+        feature = "compression-gzip",
+        feature = "compression-brotli",
+        feature = "compression-zstd",
+        feature = "compression-deflate"
+    ))]
+    #[cfg_attr(
+        docsrs,
+        doc(cfg(any(
+            feature = "compression",
+            feature = "compression-gzip",
+            feature = "compression-brotli",
+            feature = "compression-zstd",
+            feature = "compression-deflate"
+        )))
+    )]
+    pub compression_max_concurrent: Option<usize>,
+
     /// Check for a pre-compressed file on disk.
     pub compression_static: Option<bool>,
 

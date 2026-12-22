@@ -43,9 +43,12 @@ brotli -q 11 -k dist/app.js && gzip -9 -k dist/app.js && zstd -19 -k dist/app.js
 - no `Content-Encoding` yet
 - the client accepts a compiled-in encoding (`zstd`, `br`, `gzip`, `deflate`)
 - the MIME type is compressible
-- `Content-Length` is absent or ≥ **200 bytes** (`MIN_COMPRESS_SIZE`)
+- `Content-Length` is absent or ≥ **200 bytes** (`MIN_COMPRESS_SIZE`), and no more than `--compression-max-size` when that is set (default `0`, no limit)
+- an encoder slot is free when `--compression-max-concurrent` is set (default `0`, no limit). A slot is held until the body is dropped; `HEAD` takes none, but is not encoded while they are all busy
 
 `HEAD` gets the same `Content-Encoding` header as `GET` and no body. `--compression-level`: `fastest`, `default`, `best`; `default` is level 4 (gzip, deflate, brotli) or 3 (zstd).
+
+Brotli and Zstd encoders are sized from `Content-Length`: the Brotli window (`lgwin`, at most 2 MiB at `default` and 4 MiB at the other levels), and the Zstd window and its hash and chain tables, never above what the level uses by default. The Zstd window stays within 8 MiB (RFC 9659).
 
 ## Cache-Control (`--cache-control-headers`, default `true`)
 
