@@ -56,6 +56,12 @@ const BROTLI_MIN_WINDOW_BITS: i32 = 10;
 /// Maximum Brotli sliding window exponent (`4 MiB`).
 const BROTLI_MAX_WINDOW_BITS: i32 = 22;
 #[cfg(any(feature = "compression", feature = "compression-brotli"))]
+/// Maximum Brotli sliding window exponent of [`CompressionLevel::Default`] (`2 MiB`).
+///
+/// From a size hint of `1 MiB` on, Brotli takes a match table of `4 MiB` instead
+/// of `512 KiB` at this level. The smaller window makes up for it.
+const BROTLI_DEFAULT_LEVEL_MAX_WINDOW_BITS: i32 = 21;
+#[cfg(any(feature = "compression", feature = "compression-brotli"))]
 /// Brotli sliding window exponent when `Content-Length` is absent (`256 KiB`).
 const BROTLI_UNKNOWN_LEN_WINDOW_BITS: i32 = 18;
 #[cfg(any(feature = "compression", feature = "compression-brotli"))]
@@ -160,14 +166,19 @@ fn ceil_log2(len: u64) -> u32 {
 }
 
 /// Computes the Brotli sliding window exponent (`lgwin`) for a response of
-/// `content_length` bytes, clamped to `10..=22` (`18` when unknown).
+/// `content_length` bytes (`18` when unknown) compressed at `level`, clamped to
+/// `10..=21` at the default level and to `10..=22` at the others.
 #[cfg(any(feature = "compression", feature = "compression-brotli"))]
-fn brotli_window_bits(content_length: Option<u64>) -> i32 {
+fn brotli_window_bits(level: CompressionLevel, content_length: Option<u64>) -> i32 {
     let Some(len) = content_length else {
         return BROTLI_UNKNOWN_LEN_WINDOW_BITS;
     };
+    let max_window_bits = match level {
+        CompressionLevel::Default => BROTLI_DEFAULT_LEVEL_MAX_WINDOW_BITS,
+        CompressionLevel::Fastest | CompressionLevel::Best => BROTLI_MAX_WINDOW_BITS,
+    };
     (ceil_log2(len.saturating_add(BROTLI_WINDOW_GAP)) as i32)
-        .clamp(BROTLI_MIN_WINDOW_BITS, BROTLI_MAX_WINDOW_BITS)
+        .clamp(BROTLI_MIN_WINDOW_BITS, max_window_bits)
 }
 
 /// Returns the `windowLog`, `chainLog` and `hashLog` that Zstd uses at `level`
@@ -521,7 +532,7 @@ pub fn brotli(
     tracing::trace!("compressing response body on the fly using BROTLI");
 
     let len = content_length(&head.headers);
-    let window_bits = brotli_window_bits(len);
+    let window_bits = brotli_window_bits(level, len);
     let level = level.into_algorithm_level(DEFAULT_COMPRESSION_LEVEL);
     let mut params = EncoderParams::default()
         .quality(level)
@@ -959,6 +970,12 @@ mod brotli_tests {
     use hyper::Response;
     use tokio::io::AsyncReadExt as _;
 
+    const LEVELS: [CompressionLevel; 3] = [
+        CompressionLevel::Fastest,
+        CompressionLevel::Default,
+        CompressionLevel::Best,
+    ];
+
     /// Decodes the RFC 7932 §9.1 `WBITS` (`lgwin`) header from the start of a Brotli stream.
     fn parse_brotli_wbits(encoded: &[u8]) -> i32 {
         let first = encoded[0];
@@ -993,25 +1010,42 @@ mod brotli_tests {
 
     #[test]
     fn brotli_window_bits_derives_from_content_length() {
-        assert_eq!(brotli_window_bits(None), 18);
-        assert_eq!(brotli_window_bits(Some(0)), 10);
-        assert_eq!(brotli_window_bits(Some(200)), 10);
-        assert_eq!(brotli_window_bits(Some(1008)), 10);
-        assert_eq!(brotli_window_bits(Some(1009)), 11);
-        assert_eq!(brotli_window_bits(Some(4096)), 13);
-        assert_eq!(brotli_window_bits(Some(65_536)), 17);
-        assert_eq!(brotli_window_bits(Some((1 << 22) - 16)), 22);
-        assert_eq!(brotli_window_bits(Some(1 << 22)), 22);
-        assert_eq!(brotli_window_bits(Some(u64::MAX)), 22);
+        for level in LEVELS {
+            assert_eq!(brotli_window_bits(level, None), 18);
+            assert_eq!(brotli_window_bits(level, Some(0)), 10);
+            assert_eq!(brotli_window_bits(level, Some(200)), 10);
+            assert_eq!(brotli_window_bits(level, Some(1008)), 10);
+            assert_eq!(brotli_window_bits(level, Some(1009)), 11);
+            assert_eq!(brotli_window_bits(level, Some(4096)), 13);
+            assert_eq!(brotli_window_bits(level, Some(65_536)), 17);
+            assert_eq!(brotli_window_bits(level, Some((1 << 21) - 16)), 21);
+        }
+    }
+
+    #[test]
+    fn brotli_window_bits_max_depends_on_the_level() {
+        for len in [1 << 21, 1 << 22, u64::MAX] {
+            assert_eq!(brotli_window_bits(CompressionLevel::Fastest, Some(len)), 22);
+            assert_eq!(brotli_window_bits(CompressionLevel::Default, Some(len)), 21);
+            assert_eq!(brotli_window_bits(CompressionLevel::Best, Some(len)), 22);
+        }
     }
 
     #[tokio::test]
     async fn brotli_round_trip_every_window_size() {
         let payload = sample_bytes(8 * 1024);
 
-        for expected_lgwin in BROTLI_MIN_WINDOW_BITS..=BROTLI_MAX_WINDOW_BITS {
+        let default_level = (BROTLI_MIN_WINDOW_BITS..=BROTLI_DEFAULT_LEVEL_MAX_WINDOW_BITS)
+            .map(|lgwin| (CompressionLevel::Default, lgwin));
+        let best_level = (BROTLI_MIN_WINDOW_BITS..=BROTLI_MAX_WINDOW_BITS)
+            .map(|lgwin| (CompressionLevel::Best, lgwin));
+
+        for (level, expected_lgwin) in default_level.chain(best_level) {
             let declared_len = (1u64 << expected_lgwin) - BROTLI_WINDOW_GAP;
-            assert_eq!(brotli_window_bits(Some(declared_len)), expected_lgwin);
+            assert_eq!(
+                brotli_window_bits(level, Some(declared_len)),
+                expected_lgwin
+            );
 
             let mut resp = Response::new(body::full(payload.clone()));
             resp.headers_mut()
@@ -1022,7 +1056,7 @@ mod brotli_tests {
             );
             let (head, body) = resp.into_parts();
 
-            let encoded_resp = brotli(head, body, CompressionLevel::Default);
+            let encoded_resp = brotli(head, body, level);
             assert_eq!(encoded_resp.headers()[CONTENT_ENCODING], "br");
             assert!(encoded_resp.headers().get(CONTENT_LENGTH).is_none());
 
@@ -1030,12 +1064,12 @@ mod brotli_tests {
             assert_eq!(
                 parse_brotli_wbits(&encoded),
                 expected_lgwin,
-                "encoded Brotli WBITS header must match lgwin={expected_lgwin}"
+                "encoded Brotli WBITS header must match lgwin={expected_lgwin} ({level:?})"
             );
             assert_eq!(
                 brotli_decode(&encoded).await,
                 payload,
-                "Brotli decode mismatch at lgwin={expected_lgwin}"
+                "Brotli decode mismatch at lgwin={expected_lgwin} ({level:?})"
             );
         }
     }
@@ -1044,11 +1078,7 @@ mod brotli_tests {
     async fn brotli_round_trip_unknown_content_length_and_all_levels() {
         let payload = sample_bytes(4 * 1024);
 
-        for level in [
-            CompressionLevel::Fastest,
-            CompressionLevel::Default,
-            CompressionLevel::Best,
-        ] {
+        for level in LEVELS {
             let mut resp = Response::new(body::full(payload.clone()));
             resp.headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
