@@ -137,26 +137,20 @@ pub(crate) struct FileSize(pub u64);
 
 impl std::fmt::Display for FileSize {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
         let mut size_tmp = self.0;
 
         if size_tmp < 1024 {
-            return write!(f, "{} {}", size_tmp, UNITS[0]);
+            return write!(f, "{size_tmp} B");
         }
 
-        for unit in &UNITS[1..UNITS.len() - 1] {
+        for unit in ["KiB", "MiB", "GiB", "TiB"] {
             if size_tmp < 1024 * 1024 {
                 return write!(f, "{:.2} {}", size_tmp as f64 / 1024.0, unit);
             }
             size_tmp >>= 10;
         }
 
-        write!(
-            f,
-            "{:.2} {}",
-            size_tmp as f64 / 1024.0,
-            UNITS[UNITS.len() - 1]
-        )
+        write!(f, "{:.2} PiB", size_tmp as f64 / 1024.0)
     }
 }
 

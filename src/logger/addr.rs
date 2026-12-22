@@ -151,7 +151,7 @@ fn forwarded_for_ip(entry: &[u8]) -> Option<IpAddr> {
     tracing::debug!(
         target: TARGET,
         "X-Forwarded-For not logged, an entry is {reason}: \"{}\" ({} bytes)",
-        entry[..entry.len().min(64)].escape_ascii(),
+        entry.get(..64).unwrap_or(entry).escape_ascii(),
         entry.len(),
     );
     None

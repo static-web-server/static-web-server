@@ -58,9 +58,14 @@ pub(crate) fn placeholder_before_path<'a>(
         return Ok(None);
     }
     let path_start = path_start(dest);
-    Ok(placeholders
+    #[expect(
+        clippy::string_slice,
+        reason = "a match is within the text it was found in"
+    )]
+    let placeholder = placeholders
         .find(|m| m.start() < path_start)
-        .map(|m| &dest[m.range()]))
+        .map(|m| &dest[m.range()]);
+    Ok(placeholder)
 }
 
 /// Returns the byte offset where the path of the URI reference `dest` starts, past its
@@ -68,31 +73,24 @@ pub(crate) fn placeholder_before_path<'a>(
 /// or a `scheme:` reference starts its path at its first `/`, `?` or `#`, so that no
 /// placeholder can complete a scheme.
 fn path_start(dest: &str) -> usize {
-    let authority_end = |start: usize| {
-        start
-            + dest[start..]
-                .find(['/', '?', '#'])
-                .unwrap_or(dest.len() - start)
-    };
-    if dest.starts_with("//") {
-        return authority_end(2);
-    }
-    if dest.starts_with('/') {
-        return 0;
-    }
-    match scheme_len(dest) {
-        Some(len) if dest[len..].starts_with("://") => authority_end(len + 3),
-        _ => dest.find(['/', '?', '#']).unwrap_or(dest.len()),
+    let after_slashes = dest
+        .strip_prefix("//")
+        .or_else(|| after_scheme(dest)?.strip_prefix("//"))
+        .unwrap_or(dest);
+    match after_slashes.find(['/', '?', '#']) {
+        Some(i) => dest.len() - after_slashes.len() + i,
+        None => dest.len(),
     }
 }
 
-/// Returns the length of the scheme `dest` starts with, if any (RFC 3986 §3.1).
-fn scheme_len(dest: &str) -> Option<usize> {
-    let len = dest.find(':')?;
-    let mut scheme = dest[..len].bytes();
+/// Returns what follows the scheme `dest` starts with and its `:`, `None` without a scheme
+/// (RFC 3986 §3.1).
+fn after_scheme(dest: &str) -> Option<&str> {
+    let (scheme, rest) = dest.split_once(':')?;
+    let mut scheme = scheme.bytes();
     let is_scheme = scheme.next().is_some_and(|b| b.is_ascii_alphabetic())
         && scheme.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-    is_scheme.then_some(len)
+    is_scheme.then_some(rest)
 }
 
 /// Replaces the `$N` placeholders of `dest_uri` with the capture groups of `regex` in
@@ -128,26 +126,26 @@ pub fn replace_placeholders(
 
     let query = query_range(dest_uri);
     let mut dest = String::with_capacity(dest_uri.len() + orig_uri.len());
-    let mut last = 0;
-    let placeholders = ac
-        .try_find_iter(dest_uri)
-        .with_context(|| "failed finding placeholders")?;
-    for placeholder in placeholders {
+    let mut has_all_groups = true;
+    ac.try_replace_all_with(dest_uri, &mut dest, |placeholder, _, dest| {
         let Some(cap) = caps.get(placeholder.pattern().as_usize()) else {
-            bail!("placeholder of the destination has no capture group");
+            has_all_groups = false;
+            return false;
         };
-        dest.push_str(&dest_uri[last..placeholder.start()]);
         if query
             .as_ref()
             .is_some_and(|q| q.contains(&placeholder.start()))
         {
-            push_query_value(&mut dest, cap);
+            push_query_value(dest, cap);
         } else {
             dest.push_str(cap);
         }
-        last = placeholder.end();
+        true
+    })
+    .with_context(|| "failed finding placeholders")?;
+    if !has_all_groups {
+        bail!("placeholder of the destination has no capture group");
     }
-    dest.push_str(&dest_uri[last..]);
     let dest = keep_on_host(dest_uri, dest);
     tracing::debug!("url rule glob pattern destination replaced: {dest:?}");
     Ok(dest)
@@ -156,7 +154,7 @@ pub fn replace_placeholders(
 /// Returns the byte range of the query of `dest`: after its first `?`, up to its `#`.
 fn query_range(dest: &str) -> Option<Range<usize>> {
     let end = dest.find('#').unwrap_or(dest.len());
-    let start = dest[..end].find('?')?;
+    let start = dest.find('?').filter(|&start| start < end)?;
     Some(start + 1..end)
 }
 
@@ -493,7 +491,7 @@ mod tests {
             let slashes = out.len() - out.trim_start_matches(['/', '\\']).len();
             prop_assert!(slashes < 2, "{out}");
             if dest.starts_with('/') || dest.starts_with("$0") {
-                prop_assert!(super::scheme_len(&out).is_none(), "{out}");
+                prop_assert!(super::after_scheme(&out).is_none(), "{out}");
             }
         }
 
