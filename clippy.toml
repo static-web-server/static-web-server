@@ -1,0 +1,7 @@
+disallowed-methods = [
+    { path = "slice::split_at", reason = "it panics out of range: use `split_at_checked`" },
+    { path = "slice::split_at_mut", reason = "it panics out of range: use `split_at_mut_checked`" },
+    { path = "str::split_at", reason = "it panics out of range: use `split_at_checked`" },
+    { path = "tokio::runtime::Handle::block_on", reason = "it panics in async code: use `.await`" },
+    { path = "tokio::sync::mpsc::unbounded_channel", reason = "a slow receiver lets it grow without limit: use `channel`" },
+]

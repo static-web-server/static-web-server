@@ -198,7 +198,10 @@ pub(crate) fn append_query(dest: String, query: Option<&str>) -> String {
     let Some(query) = query else {
         return dest;
     };
-    let (target, fragment) = dest.split_at(dest.find('#').unwrap_or(dest.len()));
+    let (target, fragment) = dest
+        .find('#')
+        .and_then(|i| dest.split_at_checked(i))
+        .unwrap_or((&dest, ""));
     let separator = match target.find('?') {
         None => "?",
         Some(_) if query.is_empty() || target.ends_with(['?', '&']) => "",

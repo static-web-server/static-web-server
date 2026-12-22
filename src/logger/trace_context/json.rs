@@ -59,10 +59,10 @@ where
             .filter(|f| !f.is_empty());
         // The event is formatted as a JSON object followed by a newline,
         // so the span fields are inserted before its closing brace.
-        let (Some(fields), Some(end)) = (fields, buf.rfind('}')) else {
+        let parts = buf.rfind('}').and_then(|end| buf.split_at_checked(end));
+        let (Some(fields), Some((head, tail))) = (fields, parts) else {
             return writer.write_str(&buf);
         };
-        let (head, tail) = buf.split_at(end);
         writer.write_str(head)?;
         if !head.trim_end().ends_with('{') {
             writer.write_char(',')?;
