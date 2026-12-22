@@ -30,7 +30,7 @@ bin/server.rs → settings/ → server/ (mod.rs, opts.rs) → service.rs → han
 | `settings/file.rs` | TOML `Settings`: `General` (all `Option<T>`) + `Advanced` (headers, rewrites, redirects, virtual hosts, memory cache). Unknown keys reported via `serde_ignored` |
 | `settings/mod.rs` | Merge CLI/env with TOML, compile advanced rules (globs → regex, Aho-Corasick), build `Settings { general, advanced }` |
 | `server/opts.rs` | Build `RequestHandlerOpts`: canonicalize root, call each feature's `init()` |
-| `server/` | `listener.rs` (TCP, `--fd`, Unix socket), `http1.rs`, `http1_tls.rs`, `http2.rs`, `uds.rs` accept loops; `redirect.rs` (HTTP→HTTPS server); `idle_timeout.rs` (connection IO wrapper); `conn_limit.rs` (`--max-connections` slots); `browser.rs` (`--open`); graceful shutdown in `mod.rs` |
+| `server/` | `listener.rs` (TCP, `--fd`, Unix socket), `http1.rs`, `http1_tls.rs`, `http2.rs`, `uds.rs` accept loops; `redirect.rs` (HTTP→HTTPS server); `idle_timeout.rs` (connection IO wrapper); `conn_limit.rs` (`--max-connections` slots); `pool_thread.rs` (builds the runtime and holds one blocking pool thread); `browser.rs` (`--open`); graceful shutdown in `mod.rs` |
 | `service.rs` | `RouterService` → `RequestService` → `RequestHandler::handle()` |
 | `handler.rs` | The request pipeline |
 | `handler_opts.rs` | `RequestHandlerOpts`, read by the handler and every pipeline step (re-exported from `handler`) |

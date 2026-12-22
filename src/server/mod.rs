@@ -36,6 +36,7 @@ mod http2;
 mod idle_timeout;
 mod listener;
 mod opts;
+mod pool_thread;
 #[cfg(feature = "tls")]
 mod redirect;
 #[cfg(unix)]
@@ -382,17 +383,19 @@ impl Server {
             "initializing tokio runtime with multi-threaded scheduler"
         );
 
-        let rt = tokio::runtime::Builder::new_multi_thread()
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder
             .worker_threads(self.worker_threads)
-            .max_blocking_threads(self.max_blocking_threads)
             .thread_name("static-web-server")
-            .enable_all()
-            .build()?;
+            .enable_all();
+        let (rt, pool_thread) =
+            pool_thread::build_runtime(&mut builder, self.max_blocking_threads)?;
 
         let res = rt.block_on(async {
             tracing::trace!("tokio runtime initialized");
             self.start_server(cancel_recv, cancel_fn).await
         });
+        drop(pool_thread);
 
         if let Err(err) = &res {
             tracing::error!("server failed to start up: {:?}", err);
