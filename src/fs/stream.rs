@@ -41,6 +41,11 @@ const MIN_READ_BUF_SIZE: usize = 64 * 1024;
 /// that NFS and FUSE can report.
 const MAX_READ_BUF_SIZE: usize = 128 * 1024;
 
+/// Read chunk size (16 KiB) for 32-bit musl, whose builds use musl's allocator.
+/// It maps and unmaps memory for each chunk above about 25 KiB, which costs
+/// more than the reads that a larger chunk saves.
+const MUSL_32_READ_BUF_SIZE: usize = 16 * 1024;
+
 /// Streams up to `remaining` bytes from a [`Read`] source in chunks of up to
 /// `buf_size` bytes.
 ///
@@ -187,11 +192,14 @@ impl<T: Read + Send + Unpin + 'static> Stream for FileStream<T> {
 }
 
 /// Returns the read chunk size for a file: 128 KiB on a filesystem whose block
-/// size is at least that, 64 KiB otherwise.
+/// size is at least that, 64 KiB otherwise. Always 16 KiB on 32-bit musl.
 ///
 /// [`FileStream`] never allocates more than the bytes left to read, so the
 /// result needs no cap for small files and narrow byte ranges.
 pub(crate) fn optimal_buf_size(metadata: &Metadata) -> usize {
+    if cfg!(all(target_env = "musl", target_pointer_width = "32")) {
+        return MUSL_32_READ_BUF_SIZE;
+    }
     clamp_buf_size(block_size(metadata))
 }
 
@@ -262,10 +270,14 @@ mod tests {
         let meta = std::fs::metadata(&path).unwrap();
 
         let size = optimal_buf_size(&meta);
-        assert!(
-            size == 64 * 1024 || size == 128 * 1024,
-            "expected a 64 KiB or 128 KiB buffer, got {size}"
-        );
+        if cfg!(all(target_env = "musl", target_pointer_width = "32")) {
+            assert_eq!(size, 16 * 1024);
+        } else {
+            assert!(
+                size == 64 * 1024 || size == 128 * 1024,
+                "expected a 64 KiB or 128 KiB buffer, got {size}"
+            );
+        }
     }
 
     #[tokio::test]
