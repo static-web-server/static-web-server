@@ -47,6 +47,7 @@ Don't undo these:
 
 - Workers = CPUs × `--threads-multiplier` (default `1`; `0` and `1` both mean CPU count)
 - `--max-blocking-threads` (default `512`) bounds tokio's blocking pool used by file I/O
+- The server holds one more pool thread for its whole run (`server/pool_thread.rs`). Without a pool thread, `spawn_blocking` and `tokio::fs` panic when the OS refuses a new one (`EAGAIN`, for example at a cgroup `pids.max`); with one, Tokio queues the task
 - Raising the multiplier helps when dynamic compression and many clients interleave; for pure static serving the CPU count is usually optimal. Measure first
 
 ## Release Build

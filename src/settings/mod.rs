@@ -672,6 +672,11 @@ impl Settings {
             bail!("--max-header-size must be greater than 0");
         }
 
+        // Runtime validation: a zero limit would leave no thread for blocking tasks
+        if max_blocking_threads == 0 {
+            bail!("--max-blocking-threads must be greater than 0");
+        }
+
         // Runtime validation: the connection limit is a Tokio semaphore, which has a maximum
         if max_connections > tokio::sync::Semaphore::MAX_PERMITS {
             bail!(
@@ -1062,6 +1067,13 @@ mod tests {
             error.to_string(),
             "--max-header-size must be greater than 0"
         );
+    }
+
+    #[test]
+    fn max_blocking_threads_rejects_zero() {
+        let error = settings_error(&["static-web-server", "--max-blocking-threads", "0"]);
+
+        assert_eq!(error, "--max-blocking-threads must be greater than 0");
     }
 
     #[test]
