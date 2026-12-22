@@ -566,9 +566,9 @@ impl Server {
             .await;
         }
 
-        // Safe to unwrap: when no UDS listener was created, `tcp_listener_info`
-        // is `Some` by construction above.
-        let (tcp_listener, addr_str) = tcp_listener_info.unwrap();
+        // `Some` by construction above when no UDS listener was created
+        let (tcp_listener, addr_str) =
+            tcp_listener_info.with_context(|| "no TCP or Unix socket listener was created")?;
 
         let run_cfg = ServerRunConfig {
             addr_str: &addr_str,

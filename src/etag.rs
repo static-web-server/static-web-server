@@ -72,6 +72,7 @@ pub(crate) fn build_from_meta(meta: &Metadata) -> Option<(headers::ETag, HeaderV
 
 /// Pure builder used by [`build_from_meta`] and by the tests.
 #[must_use]
+#[expect(clippy::expect_used, reason = "both conversions are infallible")]
 fn build_from_parts(mtime_nanos: u128, len: u64) -> (headers::ETag, HeaderValue) {
     use std::fmt::Write as _;
 
@@ -83,9 +84,9 @@ fn build_from_parts(mtime_nanos: u128, len: u64) -> (headers::ETag, HeaderValue)
     // ETag example: `W/"1b21dd213814000-2000"`
     let _ = write!(s, "W/\"{mtime_nanos:x}-{len:x}\"");
 
-    // Both conversions are infallible: the bytes are ASCII-visible, the
-    // shape conforms to RFC 7232 entity-tag syntax (`W/` weak prefix and
-    // a quoted opaque value containing only `0-9a-f-`).
+    // The bytes are ASCII-visible and the shape conforms to RFC 7232
+    // entity-tag syntax (`W/` weak prefix and a quoted opaque value
+    // containing only `0-9a-f-`).
     let hv = HeaderValue::from_str(&s).expect("etag value is valid header bytes");
     let etag: headers::ETag = s.parse().expect("etag value conforms to RFC 7232");
 
