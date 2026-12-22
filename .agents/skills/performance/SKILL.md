@@ -26,7 +26,7 @@ Don't undo these:
 - **Single open + fstat**: `fs::meta::try_file_open` reads metadata from the descriptor
 - **Cheap checks first**: method check and pre-processing return early; symlink walking runs only with `--follow-symlinks` off
 - **Zero-alloc header lookups**: `control_headers` lowercases the extension into a 16-byte stack buffer and `binary_search`es sorted arrays
-- **Streaming**: `fs::stream::FileStream` reads 64 KiB chunks (128 KiB on filesystems with blocks that large, `optimal_buf_size()`) straight into the `Bytes` it yields, with no zero-fill and no intermediate copy; only small generated bodies are buffered
+- **Streaming**: `fs::stream::FileStream` reads 64 KiB chunks (128 KiB on filesystems with blocks that large, 16 KiB on 32-bit musl, `optimal_buf_size()`) straight into the `Bytes` it yields, with no zero-fill and no intermediate copy; only small generated bodies are buffered
 - **Pre-compressed first**: `.br`/`.gz`/`.zst` cost no CPU; dynamic compression skips encoded, incompressible, partial, bodiless, and <200-byte responses
 - **Encoders sized to the response**: the Brotli window and the Zstd window and tables derive from `Content-Length` (`compression.rs`). At their defaults Brotli allocates about 10 MiB per response of 64 KiB or more, and Zstd 834 MiB at `--compression-level best`
 - **Memory cache** (`[advanced.memory-cache]`): `mini-moka`, `CompactString` keys with the content coding, so a hit serves the right variant without disk access; files up to 8 MiB by default (max 32 MiB), `ttl`/`tti`
