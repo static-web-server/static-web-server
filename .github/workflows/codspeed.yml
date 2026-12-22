@@ -40,9 +40,22 @@ jobs:
 
     # NOTE: the benchmarks are a standalone crate that depends on the SWS
     # library via a path dependency, so Cargo commands run from `benches`.
+    # NOTE: `file_stream` runs in the `walltime` job instead: CPU simulation
+    # leaves out the time spent in `read(2)` and slows reads down enough to
+    # change which code path `FileStream` takes. List new benchmarks here.
     - name: Build the benchmark targets
       working-directory: benches
-      run: cargo codspeed build
+      run: >-
+        cargo codspeed build -m simulation
+        --bench compression
+        --bench control_headers
+        --bench static_files
+        --bench response_headers
+        --bench http_ext
+        --bench security_sanitize_path
+        --bench security_redirects
+        --bench security_basic_auth
+        --bench security_trusted_proxy
 
     - name: Run the benchmarks
       uses: CodSpeedHQ/action@v5
@@ -50,3 +63,32 @@ jobs:
         mode: simulation
         working-directory: benches
         run: cargo codspeed run
+
+  walltime:
+    name: Run walltime benchmarks
+    # Bare-metal CodSpeed macro runner, for stable walltime measurements
+    runs-on: codspeed-macro-x64-ryzen-9950x-ubuntu-24-04
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 1
+
+    - name: Install stable toolchain, cache and cargo-codspeed binary
+      uses: moonrepo/setup-rust@v0
+      with:
+        channel: stable
+        cache-target: release
+        bins: cargo-codspeed
+
+    - name: Build the benchmark targets
+      working-directory: benches
+      run: cargo codspeed build -m walltime --bench file_stream
+
+    - name: Run the benchmarks
+      uses: CodSpeedHQ/action@v5
+      with:
+        mode: walltime
+        working-directory: benches
+        run: cargo codspeed run -m walltime
