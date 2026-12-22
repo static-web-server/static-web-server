@@ -3,10 +3,10 @@
 // See https://static-web-server.net/ for more information
 // Copyright (C) 2019-present Jose Quintana <joseluisq.net>
 
-use chrono::{DateTime, Local};
 use headers::{ContentLength, ContentType, HeaderMapExt};
 use http::Method;
 use hyper::Response;
+use jiff::Timestamp;
 use mime_guess::mime;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use std::path::Path;
@@ -188,7 +188,10 @@ pub(crate) fn read_dir_entries(mut opt: DirEntryOpts<'_>) -> Result<Response<Bod
             uri.push('/');
         }
 
-        let mtime = meta.modified().ok().map(DateTime::<Local>::from);
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|mtime| Timestamp::try_from(mtime).ok());
 
         let entry = FileEntry {
             name,

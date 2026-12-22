@@ -801,4 +801,64 @@ mod tests {
             assert!(!body.contains("beside the root"), "{body}");
         }
     }
+
+    /// Lists a directory that holds one file with a known modification time.
+    async fn list_with_mtime(format: &DirListFmt) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("dated.txt")).unwrap();
+        // 2026-01-02T03:04:05Z
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_323_045);
+        file.set_modified(mtime).unwrap();
+        drop(file);
+
+        let result = static_files::handle(&HandleOpts {
+            method: &Method::GET,
+            headers: &HeaderMap::new(),
+            base_path: &dir.path().to_path_buf(),
+            uri_path: "/",
+            uri_query: None,
+            rewritten_from: None,
+            #[cfg(feature = "mem-cache")]
+            memory_cache: None,
+            dir_listing: true,
+            dir_listing_order: 6,
+            dir_listing_format: format,
+            redirect_trailing_slash: true,
+            compression_static: false,
+            etag: true,
+            include_hidden: false,
+            follow_symlinks: false,
+            index_files: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download: &[],
+        })
+        .await
+        .expect("a directory without an index file must be listed");
+
+        let body = result.resp.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn dir_listing_json_mtime_is_utc() {
+        let body = list_with_mtime(&DirListFmt::Json).await;
+        let entries: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(entries[0]["name"], "dated.txt");
+        assert_eq!(entries[0]["mtime"], "2026-01-02T03:04:05Z");
+    }
+
+    #[tokio::test]
+    async fn dir_listing_html_mtime_is_local_date_time() {
+        let body = list_with_mtime(&DirListFmt::Html).await;
+        // The HTML index shows local time, so only the `YYYY-MM-DD HH:MM:SS` shape is stable.
+        let found = body.as_bytes().windows(19).any(|w| {
+            w.iter().enumerate().all(|(i, b)| match i {
+                4 | 7 => *b == b'-',
+                10 => *b == b' ',
+                13 | 16 => *b == b':',
+                _ => b.is_ascii_digit(),
+            })
+        });
+        assert!(found, "no `YYYY-MM-DD HH:MM:SS` mtime in: {body}");
+    }
 }
