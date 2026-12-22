@@ -41,6 +41,14 @@ mod redirect;
 #[cfg(unix)]
 mod uds;
 
+/// Response bytes an HTTP/1 connection queues before it waits for the socket.
+///
+/// Hyper checks it before adding a body chunk, so the queue can exceed it by up to one chunk.
+const HTTP1_WRITE_BUF_SIZE: usize = 128 * 1024;
+
+/// Hyper's default for [`Http1Builder::max_buf_size`].
+const HYPER_MAX_BUF_SIZE: usize = 8192 + 4096 * 100;
+
 /// Settings shared by the TCP server implementations.
 #[derive(Debug)]
 pub(crate) struct ServerRunConfig<'a> {
@@ -119,13 +127,16 @@ impl ConnConfig {
     /// The idle timeout alone doesn't limit a request header that arrives a byte at a time,
     /// so Hyper's header read timeout is set to the same value. It requires a timer.
     ///
-    /// Without a header size limit, Hyper buffers up to about 400 KiB of request headers.
+    /// Hyper has one buffer limit for queued response bytes and for the request header,
+    /// so it's raised to the header size limit when that one is larger, up to Hyper's default.
     fn http1_builder(&self) -> Http1Builder {
+        let max_header_size = self.max_header_size as usize;
         let mut builder = Http1Builder::new();
         builder
             .timer(TokioTimer::new())
             .header_read_timeout(self.idle_timeout)
-            .max_header_size(self.max_header_size as usize);
+            .max_header_size(max_header_size)
+            .max_buf_size(max_header_size.clamp(HTTP1_WRITE_BUF_SIZE, HYPER_MAX_BUF_SIZE));
         builder
     }
 
@@ -602,8 +613,9 @@ impl Server {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{ACCEPT_ERROR_DELAY, ConnConfig, accept_error_delay};
+    use super::{ACCEPT_ERROR_DELAY, ConnConfig, HTTP1_WRITE_BUF_SIZE, accept_error_delay};
     use std::io::{Error, ErrorKind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -725,6 +737,46 @@ pub(crate) mod tests {
             lines[0]
         );
         assert!(lines[0].contains("peer=192.0.2.1:4321"), "{}", lines[0]);
+    }
+
+    #[tokio::test]
+    async fn http1_builder_bounds_bytes_queued_for_a_stalled_client() {
+        const CHUNK: usize = 64 * 1024;
+        const SOCKET_BUF: usize = 1024;
+
+        let queued = Arc::new(AtomicUsize::new(0));
+        let svc = hyper::service::service_fn({
+            let queued = queued.clone();
+            move |_req| {
+                let queued = queued.clone();
+                let chunks = futures_util::stream::repeat_with(move || {
+                    queued.fetch_add(CHUNK, Ordering::Relaxed);
+                    Ok::<_, Error>(bytes::Bytes::from(vec![0; CHUNK]))
+                });
+                async { Ok::<_, Error>(hyper::Response::new(crate::body::stream(chunks))) }
+            }
+        });
+        let conn_cfg = ConnConfig::default();
+        let (server, mut client) = tokio::io::duplex(SOCKET_BUF);
+        let conn = conn_cfg
+            .http1_builder()
+            .serve_connection(conn_cfg.io(server, None), svc);
+        conn_cfg.serve(conn, None, None);
+
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        // The queue is full once the first byte arrives, and reading it makes room for one chunk
+        client.read_exact(&mut [0u8; 1]).await.unwrap();
+        tokio::task::yield_now().await;
+
+        let queued = queued.load(Ordering::Relaxed);
+        assert!(queued >= CHUNK);
+        assert!(
+            queued < HTTP1_WRITE_BUF_SIZE + CHUNK + SOCKET_BUF,
+            "{queued} bytes queued"
+        );
     }
 
     #[test]

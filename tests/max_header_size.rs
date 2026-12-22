@@ -133,4 +133,27 @@ mod tests {
 
         shutdown_server(cancel_tx, handle).await;
     }
+
+    #[tokio::test]
+    async fn max_header_size_larger_than_write_buffer() {
+        let (port, cancel_tx, handle) = spawn_server(&["--max-header-size", "300000"]);
+
+        let status = send(port, &request_head(300_000, true)).await;
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let status = send(port, &request_head(300_000, false)).await;
+        assert_eq!(status, "HTTP/1.1 431 Request Header Fields Too Large");
+
+        shutdown_server(cancel_tx, handle).await;
+    }
+
+    #[tokio::test]
+    async fn max_header_size_above_hyper_buffer_limit_keeps_that_limit() {
+        let (port, cancel_tx, handle) = spawn_server(&["--max-header-size", "500000"]);
+
+        // Hyper's default buffer limit (8192 + 4096 * 100) still ends an incomplete head
+        let status = send(port, &request_head(417_792, false)).await;
+        assert_eq!(status, "HTTP/1.1 431 Request Header Fields Too Large");
+
+        shutdown_server(cancel_tx, handle).await;
+    }
 }
