@@ -121,6 +121,7 @@
         clippy::unreachable
     )
 )]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::string_slice))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 // Extern crates
