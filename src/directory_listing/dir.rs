@@ -6,14 +6,13 @@
 use headers::{ContentLength, ContentType, HeaderMapExt};
 use http::Method;
 use hyper::Response;
-use jiff::Timestamp;
 use mime_guess::mime;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use std::path::Path;
 
 use crate::body::Body;
 use crate::directory_listing::autoindex::{html_auto_index, json_auto_index};
-use crate::directory_listing::file::{FileEntry, FileType};
+use crate::directory_listing::file::{FileEntry, FileType, local_mtime};
 use crate::exts::headers::Accept;
 use crate::exts::http::append_vary_accept;
 use crate::{Context, Result};
@@ -188,10 +187,7 @@ pub(crate) fn read_dir_entries(mut opt: DirEntryOpts<'_>) -> Result<Response<Bod
             uri.push('/');
         }
 
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|mtime| Timestamp::try_from(mtime).ok());
+        let mtime = meta.modified().ok().and_then(local_mtime);
 
         let entry = FileEntry {
             name,

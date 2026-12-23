@@ -61,7 +61,7 @@ compression-deflate = ["async-compression/zlib"]
 compression-gzip = ["async-compression/gzip"]
 compression-zstd = ["async-compression/zstd"]
 # Directory listing
-directory-listing = ["jiff"]
+directory-listing = []
 # Directory listing download
 directory-listing-download = ["async-tar",  "compression-gzip", "directory-listing"]
 # Basic HTTP Authorization
@@ -96,7 +96,6 @@ http-body-util = "0.1"
 http-serde = "2"
 hyper = { version = "1.12", default-features = false, features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "http1", "server", "server-graceful"] }
-jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-concatenated", "tzdb-zoneinfo"], optional = true }
 listenfd = "1.0"
 maud = { version = "0.27" }
 mime_guess = "2.0"
@@ -111,7 +110,7 @@ serde_json = "1.0"
 serde_repr = "0.1"
 shadow-rs = "1.7.1"
 socket2 = "0.6"
-time = { version = "0.3.37", default-features = false, features = ["std", "local-offset", "formatting", "macros"] }
+time = { version = "0.3.55", default-features = false, features = ["std", "local-offset", "formatting", "macros"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "signal"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }

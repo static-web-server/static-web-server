@@ -3,10 +3,9 @@
 // See https://static-web-server.net/ for more information
 // Copyright (C) 2019-present Jose Quintana <joseluisq.net>
 
-use jiff::tz::TimeZone;
 use percent_encoding::percent_decode_str;
 
-use crate::directory_listing::file::{FileEntry, format_mtime};
+use crate::directory_listing::file::{DATETIME_FORMAT_LOCAL, FileEntry};
 use crate::directory_listing::sort::sort_file_entries;
 use crate::directory_listing::style::STYLES_MIN;
 
@@ -39,7 +38,6 @@ pub(crate) fn html_auto_index<'a>(
     #[cfg(not(feature = "directory-listing-download"))]
     let download_directory_elem = html! {};
 
-    let local_tz = TimeZone::system();
     let styles: &str = STYLES_MIN.as_str();
     html! {
         (DOCTYPE)
@@ -107,8 +105,8 @@ pub(crate) fn html_auto_index<'a>(
                                     }
                                 }
                                 td {
-                                    @match entry.mtime {
-                                        Some(mtime) => (format_mtime(mtime, &local_tz)),
+                                    @match entry.mtime.and_then(|dt| dt.format(DATETIME_FORMAT_LOCAL).ok()) {
+                                        Some(local_dt) => (local_dt),
                                         None => "-",
                                     }
                                 }

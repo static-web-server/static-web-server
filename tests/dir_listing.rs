@@ -802,12 +802,11 @@ mod tests {
         }
     }
 
-    /// Lists a directory that holds one file with a known modification time.
-    async fn list_with_mtime(format: &DirListFmt) -> String {
+    /// Lists a directory that holds one file with the given modification time (Unix seconds).
+    async fn list_with_mtime(format: &DirListFmt, mtime_secs: u64) -> String {
         let dir = tempfile::tempdir().unwrap();
         let file = std::fs::File::create(dir.path().join("dated.txt")).unwrap();
-        // 2026-01-02T03:04:05Z
-        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_323_045);
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs);
         file.set_modified(mtime).unwrap();
         drop(file);
 
@@ -841,12 +840,14 @@ mod tests {
 
     #[tokio::test]
     async fn dir_listing_json_mtime_is_utc() {
-        let body = list_with_mtime(&DirListFmt::Json).await;
+        let body = list_with_mtime(&DirListFmt::Json, 1_767_323_045).await;
         let entries: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(entries[0]["name"], "dated.txt");
         assert_eq!(entries[0]["mtime"], "2026-01-02T03:04:05Z");
     }
 
+    // `time` ignores `TZ` on Windows.
+    #[cfg(unix)]
     #[tokio::test]
     #[cfg_attr(
         not(any(target_arch = "x86", target_arch = "x86_64", target_vendor = "apple")),
@@ -865,7 +866,13 @@ mod tests {
             assert!(status.success());
             return;
         }
-        let body = list_with_mtime(&DirListFmt::Html).await;
-        assert!(body.contains("<td>2026-01-01 22:04:05</td>"), "{body}");
+        // One winter and one summer date, so a fixed offset can't pass.
+        for (mtime_secs, local) in [
+            (1_767_323_045, "2026-01-01 22:04:05"),
+            (1_782_961_445, "2026-07-01 23:04:05"),
+        ] {
+            let body = list_with_mtime(&DirListFmt::Html, mtime_secs).await;
+            assert!(body.contains(&format!("<td>{local}</td>")), "{body}");
+        }
     }
 }
