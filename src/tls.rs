@@ -40,8 +40,12 @@ pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
 /// The crypto provider of the enabled `tls-*` feature, passed explicitly to every rustls config
 /// so that no process-wide default is installed.
 #[cfg(all(feature = "tls-ring", not(feature = "tls-fips")))]
+#[expect(
+    clippy::allow_attributes,
+    reason = "`expect(deprecated)` doesn't build with rustls older than 0.23.48"
+)]
+#[allow(deprecated, reason = "deprecated since rustls 0.23.48")]
 pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
-    #[expect(deprecated, reason = "deprecated since rustls 0.23.48")]
     Arc::new(tokio_rustls::rustls::crypto::ring::default_provider())
 }
 
