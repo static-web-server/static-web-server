@@ -182,17 +182,12 @@ pub(crate) fn response_body(
             let stream = FileStream::new(file, optimal_buf_size(meta), sub_len);
 
             #[cfg(feature = "mem-cache")]
-            let body = match mem_opts {
-                Some(mem_opts) => {
+            let body = match mem_opts.zip(usize::try_from(len).ok()) {
+                Some((mem_opts, file_size)) => {
                     tracing::debug!(
                         "preparing `{}` to be inserted in-memory cache store",
                         mem_opts.file_path.as_str(),
                     );
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "`build_mem_cache_opts` rejects a file above `max-file-size`"
-                    )]
-                    let file_size = len as usize;
                     crate::body::stream(MemCacheFileStream::new(stream, mem_opts, file_size))
                 }
                 None => crate::body::stream(stream),
