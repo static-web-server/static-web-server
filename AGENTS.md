@@ -21,9 +21,16 @@ cargo clippy --no-default-features --tests -- -D warnings
 cargo test --features all
 cargo test --no-default-features
 
+# Run one integration file, one test in it, or the unit tests of one module
+cargo test --features all --test compression
+cargo test --features all --test compression -- <test_name>
+cargo test --features all --lib control_headers
+
 # Run locally (default port 8080, default root ".")
 cargo run --features all -- -d tests/fixtures/public -g trace
 ```
+
+While working, run the tests for what you changed. Run the full set above once, when the change is finished; repeat it only after a further code change. Benchmarks and old-versus-new comparisons are for performance work, or when asked. For a bug that is hard to reproduce or a security fix, check as much as it needs.
 
 Pitfalls:
 - Use `--features all`, never `--all-features`: the latter enables both `tls-ring` and `tls-fips`, which `src/tls.rs` rejects with `compile_error!`
@@ -38,6 +45,8 @@ Pitfalls:
 - No commented-out code — delete it, git preserves history
 - All clippy warnings treated as errors
 - New dependencies must not increase binary size >100KB unless they replace existing functionality or gate behind a feature flag
+- Commits, PR text, and code carry no AI attribution (`Co-Authored-By` trailers, "Generated with" lines): the maintainer treats it as unrelated content
+- Leave `CHANGELOG.md` out of PRs: the maintainer writes the entries at release time
 
 ## Architecture
 
@@ -50,7 +59,7 @@ settings/  →  server/opts.rs  →  service.rs  →  handler.rs  →  static_fi
 
 **Pre-processing** (may short-circuit): method check → health probes (`/livez`, `/readyz`) → CORS → basic auth (all methods; CORS preflights exempt) → metrics → maintenance → redirects → rewrites → virtual hosts → markdown negotiation → image negotiation
 
-**Core**: `static_files::handle()` — memory cache, path sanitization, resolution (index files, pre-compressed variants), security checks, dir listing, conditional requests (ETag), byte-range
+**Core**: `static_files::handle()` — path sanitization, memory cache, resolution (index files, pre-compressed variants), security checks, dir listing, conditional requests (ETag), byte-range
 
 **Post-processing** (additive, runs on every response): fallback page → CORS headers → markdown content-type → image `Vary` → text charset → static compression `Vary` → dynamic compression → cache-control → security headers → custom headers
 
@@ -60,30 +69,7 @@ Rules: pre-processing steps return early when they handle the request. Post-proc
 
 ### Key Modules
 
-| Module | Purpose |
-|--------|---------|
-| `settings/` | Parse CLI (clap) / env / TOML, merge, validate |
-| `server/` | Bind listener, HTTP/1 or HTTP/2+TLS, graceful shutdown |
-| `handler.rs` | Orchestrate request pipeline |
-| `handler_opts.rs` | `RequestHandlerOpts`, shared by the handler and feature modules (re-exported from `handler`) |
-| `static_files/` | `handle()` entry; `resolve.rs`, `security.rs`, `listing.rs`, `reply.rs` |
-| `conditional_headers.rs`, `etag.rs` | `If-*` preconditions (304/412), weak `ETag` |
-| `negotiation/` | Content negotiation between variants of a file: `mod.rs` shared variant lookup, `markdown.rs` serves `.md` variants for `Accept: text/markdown`, `image.rs` picks AVIF/WebP from `Accept` |
-| `compression.rs` | On-the-fly gzip/deflate/brotli/zstd |
-| `compression_static.rs` | Serve pre-compressed `.br`/`.gz`/`.zst` files |
-| `security_headers.rs` | HSTS, CSP, X-Frame-Options, etc. |
-| `control_headers.rs` | Cache-Control based on file extension (2xx/304 only) |
-| `custom_headers.rs` | TOML `[[advanced.headers]]` rules, applied last |
-| `cors.rs` | CORS preflight and header injection |
-| `redirects.rs`, `rewrites.rs`, `url_rules/` | `[[advanced.redirects]]` (301/302) and `[[advanced.rewrites]]` (internal); both compile into `url_rules::UrlRule` (host, glob, destination) |
-| `fs/` | File system: path sanitization, metadata, streaming |
-| `directory_listing/` | HTML/JSON directory index |
-| `basic_auth.rs` | BCrypt-based HTTP basic auth |
-| `health.rs` | `/livez` and `/readyz` probes |
-| `logger/` | `tracing` setup and log file (`mod.rs`, `file.rs`); `access/` per-request access log (`fields.rs` OpenTelemetry field names of the default line, `format.rs` `%{token}` parser, `render.rs`); `addr.rs` trusted-proxy address logging; `trace_context/` W3C `traceparent` request span and its JSON fields |
-| `error.rs` | Crate error types (`Error`, `Result<T>`) |
-| `body.rs` | Unified response body (`BoxBody`) |
-| `testing.rs` | `testing::fixtures` helpers for tests |
+The module map, with what each file owns, is in `.agents/skills/design/SKILL.md`.
 
 ## Configuration
 
@@ -93,22 +79,7 @@ Adding an option touches `settings/cli.rs`, `settings/file.rs`, `settings/mod.rs
 
 ## Feature Flags (Cargo + `#[cfg]`)
 
-| Feature | Module | Description |
-|---------|--------|-------------|
-| `compression` | `compression.rs` + `compression_static.rs` | On-the-fly + pre-compressed serving |
-| `directory-listing` | `directory_listing/` | HTML/JSON directory index |
-| `directory-listing-download` | (depends on `directory-listing`) | Tar.gz directory download |
-| `http2` | (requires `tls`) | HTTP/2 via `hyper-util/http2` |
-| `tls` | `tls.rs` | TLS plumbing (requires a crypto provider) |
-| `tls-ring` | (default crypto) | TLS via `ring` |
-| `tls-fips` | FIPS TLS | TLS via `aws-lc-rs` |
-| `basic-auth` | `basic_auth.rs` | BCrypt HTTP basic auth |
-| `fallback-page` | `fallback_page.rs` | Custom 404 page |
-| `metrics` | `metrics.rs` | Prometheus metrics endpoint |
-| `mem-cache` | `mem_cache/` | In-memory file cache (`mini-moka`) |
-| `experimental` | `metrics.rs` | Tokio runtime metrics; needs `--cfg tokio_unstable` (set in `.cargo/config.toml`) |
-
-Default features: `compression`, `http2`, `tls-ring`, `directory-listing`, `directory-listing-download`, `basic-auth`, `fallback-page`, `metrics`, `mem-cache`. Aliases: `all` (= `default` + `experimental`), `default-fips`, `all-fips`.
+Feature list, what each one gates, and what it implies: `.agents/skills/design/SKILL.md`. Every feature is on by default except `experimental` and `tls-fips` (`tls-ring` is the default provider). Aliases: `all` (= `default` + `experimental`), `default-fips`, `all-fips`. `experimental` needs `--cfg tokio_unstable`, set in `.cargo/config.toml`.
 
 ## Coding Conventions
 
@@ -134,7 +105,7 @@ Default features: `compression`, `http2`, `tls-ring`, `directory-listing`, `dire
 ### Performance
 - Pre-compute at startup: canonicalize paths, compile regex, build automata
 - Avoid allocations in hot path: `&Path` not `PathBuf`, `&[u8]` not `Vec<u8>`
-- `#[inline]` on small hot functions, `#[cold]` on error paths
+- `#[inline]` on small hot functions when a bench shows it helps, `#[cold]` on error paths
 - Prefer `filter_map` over `filter().map()`, `ok_or_else` over `ok_or`
 
 ## Testing
@@ -143,7 +114,7 @@ Default features: `compression`, `http2`, `tls-ring`, `directory-listing`, `dire
 Location: `#[cfg(test)] mod tests { ... }` at bottom of each source file. Naming: `fn feature_scenario_description()`.
 
 ### Integration Tests
-Location: `tests/` directory. One file per feature (`tests/compression.rs`, `tests/cors.rs`, etc.). Use fixtures from `tests/fixtures/public/` and TOML configs from `tests/fixtures/toml/`. `fixture_req_handler_opts()` hard-codes `cors`, `page_fallback`, and `memory_cache` to empty; set them explicitly when testing those features.
+Location: `tests/` directory. One file per feature (`tests/compression.rs`, `tests/cors.rs`, etc.). Use fixtures from `tests/fixtures/public/` and TOML configs from `tests/fixtures/toml/`. `fixture_req_handler_opts()` hard-codes `cors` and `memory_cache` to empty; set them explicitly when testing those features.
 
 ### Handler Test Pattern
 ```rust

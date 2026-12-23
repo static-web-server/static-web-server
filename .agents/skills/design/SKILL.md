@@ -69,7 +69,7 @@ bin/server.rs → settings/ → server/ (mod.rs, opts.rs) → service.rs → han
 | 8 | Rewrites | No (rewrites the URI, and `Host` for a destination with an authority); 414 when rules exist and the rule path is longer than 8 KiB, or for a destination longer than a URI; 500 for an invalid one |
 | 9 | Virtual hosts | No (swaps `base_path` by `Host`) |
 | 10 | Markdown negotiation (`--accept-markdown`), then image negotiation (`--image-negotiation`) | No (swaps the URI path to the `.md` or `.avif`/`.webp` variant; an image variant that fails in step 11 is retried as the original) |
-| 11 | `static_files::handle()`: mem-cache lookup (`GET`/`HEAD`), sanitize, resolve, security, `OPTIONS`/trailing-slash/listing, conditional + range reply | Errors become error pages |
+| 11 | `static_files::handle()`: `OPTIONS` reply, sanitize, mem-cache lookup (`GET`/`HEAD`), resolve, security, trailing-slash/listing, conditional + range reply | Errors become error pages |
 | 12 | Fallback page | — |
 | 13 | CORS response headers | — |
 | 14 | Markdown: `Vary: Accept` (HTML, markdown, listings) and `Content-Type` for the variant; image negotiation: `Vary: Accept` on `GET`/`HEAD` for `.jpg`/`.jpeg`/`.png`/`.gif` | — |

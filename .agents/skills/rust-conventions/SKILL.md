@@ -38,7 +38,7 @@ cargo +nightly rustdoc --lib -Zrustdoc-map --features all \
 
 ### Pitfalls
 
-- **Never `--all-features`**: it enables `tls-ring` and `tls-fips` together and `src/tls.rs` fails with `compile_error!`. Use `--features all` (`make lint` still uses `--all-features`; don't rely on it)
+- **Never `--all-features`**: it enables `tls-ring` and `tls-fips` together and `src/tls.rs` fails with `compile_error!`. Use `--features all`
 - **`RUSTFLAGS` replaces `.cargo/config.toml`**, which sets `--cfg tokio_unstable`. An exported `RUSTFLAGS` makes `--features all` fail with `cannot find function default_runtime_collector`. Fix: `RUSTFLAGS="$RUSTFLAGS --cfg tokio_unstable" cargo ...` (forces a full rebuild)
 - **`--no-default-features` is the strict build**: unused imports, dead code, and unused variables that exist only under a feature surface here. Run it whenever you add `#[cfg(feature = ...)]`
 

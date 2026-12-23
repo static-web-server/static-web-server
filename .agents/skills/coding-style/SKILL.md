@@ -1,6 +1,6 @@
 ---
 name: coding-style
-description: Write Rust code for the Static Web Server (SWS) project that reads as if one person wrote it — function size and shape, naming of variables, functions and types, nesting and early exit, comments, conditional compilation, and log message wording. Use when writing or reviewing any code under src/, naming something new, refactoring for readability, or deciding where a comment or #[cfg] belongs.
+description: Write Rust code for the Static Web Server (SWS) project that reads as if one person wrote it — function size and shape, naming of variables, functions and types, nesting and early exit, comments, conditional compilation, and log message wording. Use when writing or reviewing any code under src/, naming something new, refactoring for readability, or deciding where a comment or a cfg attribute belongs.
 ---
 
 # Coding Style
@@ -52,7 +52,7 @@ Rust has two kinds of comment with opposite rules.
 
 Never narrate the next line (`// Set the path`), restate a type, walk through an algorithm step by step (split it into named functions), or label sections of a long function (split the function). Step labels inside `handle()` (`// CORS`, `// Redirects`) are the one accepted exception: they mirror the pipeline table in `design/SKILL.md`. The codebase sits at about one inline comment per 40 lines, nearly all of the kinds above; keep it there or lower.
 
-**Suppressions carry a reason.** `#[expect(lint, reason = "...")]` over `#[allow(lint)]`: it says why and errors once the suppression is no longer needed (MSRV 1.88 supports it). `src/` has three `#[allow]`s; don't add a fourth.
+**Suppressions carry a reason.** `#[expect(lint, reason = "...")]` over `#[allow(lint)]`: it says why and errors once the suppression is no longer needed (MSRV 1.88 supports it). The few `#[allow]`s left in `src/` predate this rule; don't add more.
 
 **Never**: commented-out code, `// TODO` without an issue number, author tags or dates, `todo!()` / `unimplemented!()` in production code.
 
