@@ -7,7 +7,7 @@
 #![deny(warnings)]
 #![deny(rust_2018_idioms)]
 #![deny(dead_code)]
-#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 #[cfg(all(target_env = "musl", target_pointer_width = "64"))]
 #[global_allocator]
