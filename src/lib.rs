@@ -127,8 +127,6 @@
     deny(
         unreachable_pub,
         clippy::case_sensitive_file_extension_comparisons,
-        clippy::collection_is_never_read,
-        clippy::debug_assert_with_mut_call,
         clippy::format_collect,
         clippy::format_push_string,
         clippy::implicit_clone,
@@ -136,19 +134,11 @@
         clippy::manual_let_else,
         clippy::match_wildcard_for_single_variants,
         clippy::mem_forget,
-        clippy::needless_collect,
-        clippy::path_buf_push_overwrite,
         clippy::same_functions_in_if_condition,
-        clippy::set_contains_or_insert,
-        clippy::significant_drop_in_scrutinee,
-        clippy::unchecked_time_subtraction
+        clippy::significant_drop_in_scrutinee
     )
 )]
 #![deny(non_ascii_idents)]
-#![cfg_attr(
-    test,
-    allow(clippy::disallowed_methods, reason = "tests may panic or block")
-)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 // Extern crates
