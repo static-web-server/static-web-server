@@ -29,7 +29,8 @@ docs/*/**.html
 docs/docs
 docker/devel/static-web-server
 
-!/docs
+/docs/
+!/.claude/settings.json
 !/tests/fixtures/**/*
 !benchmark/sws_benchmarks*.csv
 !proptest-regressions/**/*.txt

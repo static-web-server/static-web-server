@@ -1,6 +1,6 @@
 ---
 name: security
-description: Review or implement security-sensitive code in the Static Web Server (SWS) project — path traversal defenses, symlink and hidden-file policy, TLS, security headers, CORS, basic auth, proxy headers, connection limits, untrusted input parsing, and vulnerability handling. Use when touching fs/path.rs, static_files/security.rs, cors.rs, basic_auth.rs, tls.rs, security_headers.rs, logger/access/, logger/addr.rs, logger/trace_context/, redirects/rewrites, directory listing download, or any code that handles request paths or headers.
+description: Review or implement security-sensitive code in the Static Web Server (SWS) project — path traversal defenses, symlink and hidden-file policy, TLS, security headers, CORS, basic auth, proxy headers, connection limits, untrusted input parsing, and vulnerability handling. Use when touching fs/path.rs, static_files/security.rs, cors.rs, basic_auth.rs, tls.rs, security_headers.rs, logger/access/, logger/addr.rs, logger/trace_context/, redirects/rewrites, url_rules/, negotiation/, mem_cache/, directory listing download, or any code that handles request paths or headers.
 ---
 
 # Security

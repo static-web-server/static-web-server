@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review a pull request for the Static Web Server (SWS) project — a standard PR (bug fix, feature, refactor, docs) or an advisory PR (security fix in a GHSA private fork). Reproduce and verify locally, review adversarially, check PR hygiene, then leave concise, evidence-backed inline comments as a pending (draft) GitHub review via gh.
+description: Review a pull request for the Static Web Server (SWS) project — a standard PR (bug fix, feature, refactor, docs) or an advisory PR (security fix in a GHSA private fork). Reproduce and verify locally, review adversarially, check PR hygiene, then leave concise, evidence-backed inline comments as a pending (draft) GitHub review via gh. Use when given a PR number or URL, asked to audit a contributor's branch, or asked for a draft review or pending comments.
 ---
 
 # Pull Request Review

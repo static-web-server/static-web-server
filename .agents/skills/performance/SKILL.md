@@ -67,7 +67,7 @@ samply record target/release-profiling/static-web-server -p 8080 -d docker/publi
 
 ### Micro-benchmarks (CodSpeed)
 
-`benches/` is a standalone crate (`codspeed-criterion-compat`). Suites: `control_headers`, `static_files`, `file_stream`, `response_headers`, `http_ext`, `security_sanitize_path`, `security_basic_auth`, `security_redirects`. `.github/workflows/codspeed.yml` runs them per PR in CPU simulation and reports deltas.
+`benches/` is a standalone crate (`codspeed-criterion-compat`). The suites are the `[[bench]]` entries in `benches/Cargo.toml`. `.github/workflows/codspeed.yml` runs them per PR in CPU simulation and reports deltas.
 
 ```bash
 cd benches
