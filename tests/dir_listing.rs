@@ -848,17 +848,24 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(any(target_arch = "x86", target_arch = "x86_64", target_vendor = "apple")),
+        ignore = "`cross` runs these targets in QEMU, where the test can't start itself again"
+    )]
     async fn dir_listing_html_mtime_is_local_date_time() {
+        const NAME: &str = "tests::dir_listing_html_mtime_is_local_date_time";
+        const ZONE: &str = "EST5EDT,M3.2.0,M11.1.0";
+        // Re-run in a child process: setting `TZ` in this one would be unsafe.
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env("TZ", ZONE)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let body = list_with_mtime(&DirListFmt::Html).await;
-        // The HTML index shows local time, so only the `YYYY-MM-DD HH:MM:SS` shape is stable.
-        let found = body.as_bytes().windows(19).any(|w| {
-            w.iter().enumerate().all(|(i, b)| match i {
-                4 | 7 => *b == b'-',
-                10 => *b == b' ',
-                13 | 16 => *b == b':',
-                _ => b.is_ascii_digit(),
-            })
-        });
-        assert!(found, "no `YYYY-MM-DD HH:MM:SS` mtime in: {body}");
+        assert!(body.contains("<td>2026-01-01 22:04:05</td>"), "{body}");
     }
 }
