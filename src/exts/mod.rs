@@ -10,5 +10,4 @@
 
 pub(crate) mod headers;
 pub mod http;
-#[allow(dead_code)]
 pub(crate) mod mime;

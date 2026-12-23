@@ -6,6 +6,8 @@
 //! Module for providing MIME type extensions and utilities.
 //!
 
+#![allow(dead_code, reason = "what is used depends on the enabled features")]
+
 use mime_guess::{Mime, mime};
 
 /// Application types that are essentially text/structured data.
