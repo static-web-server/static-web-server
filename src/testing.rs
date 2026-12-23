@@ -8,6 +8,7 @@
 
 /// SWS fixtures module.
 #[doc(hidden)]
+#[expect(clippy::unwrap_used, reason = "helpers for tests and benches")]
 pub mod fixtures {
     use std::{path::PathBuf, sync::Arc};
 
@@ -156,6 +157,7 @@ pub mod fixtures {
         #[cfg(feature = "fallback-page")]
         let opts = {
             let mut opts = opts;
+            #[expect(clippy::expect_used, reason = "helper for tests and benches")]
             crate::fallback_page::init(&general.page_fallback, &mut opts)
                 .expect("fallback page of the fixture must be inside its root");
             opts

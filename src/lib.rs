@@ -103,6 +103,7 @@
 #![deny(warnings)]
 #![deny(rust_2018_idioms)]
 #![deny(dead_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 // Extern crates
