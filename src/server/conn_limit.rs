@@ -51,6 +51,7 @@ impl ConnLimit {
             return permit;
         }
         self.warn_limit_reached();
+        #[expect(clippy::unreachable, reason = "nothing closes the semaphore")]
         let Ok(permit) = self.slots.clone().acquire_owned().await else {
             unreachable!("the connection limit semaphore is never closed");
         };

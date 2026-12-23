@@ -177,7 +177,8 @@ fn brotli_window_bits(level: CompressionLevel, content_length: Option<u64>) -> i
         CompressionLevel::Default => BROTLI_DEFAULT_LEVEL_MAX_WINDOW_BITS,
         CompressionLevel::Fastest | CompressionLevel::Best => BROTLI_MAX_WINDOW_BITS,
     };
-    (ceil_log2(len.saturating_add(BROTLI_WINDOW_GAP)) as i32)
+    ceil_log2(len.saturating_add(BROTLI_WINDOW_GAP))
+        .cast_signed()
         .clamp(BROTLI_MIN_WINDOW_BITS, max_window_bits)
 }
 

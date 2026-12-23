@@ -7,7 +7,7 @@
 //! and Accept headers.
 //!
 
-#![allow(unused)]
+#![allow(dead_code, reason = "what is used depends on the enabled features")]
 
 mod accept;
 mod accept_encoding;

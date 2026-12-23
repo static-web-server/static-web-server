@@ -15,9 +15,7 @@ pub(crate) struct BadRangeError;
 /// It handles the `Range` header returning the corresponding start/end-range bytes
 /// or returns an error for bad ranges otherwise.
 pub(crate) fn bytes_range(range: Option<Range>, max_len: u64) -> Result<(u64, u64), BadRangeError> {
-    let range = if let Some(range) = range {
-        range
-    } else {
+    let Some(range) = range else {
         return Ok((0, max_len));
     };
 

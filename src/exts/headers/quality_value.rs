@@ -50,7 +50,13 @@ impl<'a> TryFrom<&'a str> for QualityMeta<'a> {
                     // Round (not truncate) so three-decimal q-values survive the
                     // f32 round-trip (e.g. "0.502" parses just below 0.502 and
                     // would truncate to 501), and clamp to the RFC 7231 maximum.
-                    quality = ((parsed * 1000_f32).round() as u16).min(1000);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a float cast saturates, and NaN becomes 0"
+                    )]
+                    let rounded = (parsed * 1000_f32).round() as u16;
+                    quality = rounded.min(1000);
                 }
             }
         }
@@ -101,9 +107,8 @@ impl QualityValue {
         I: Iterator<Item = &'i HeaderValue>,
     {
         let mut values = values.peekable();
-        let first = match values.next() {
-            Some(item) => item,
-            None => return Ok(HeaderValue::from_static("").into()),
+        let Some(first) = values.next() else {
+            return Ok(HeaderValue::from_static("").into());
         };
 
         if values.peek().is_none() {

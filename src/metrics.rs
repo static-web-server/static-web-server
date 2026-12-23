@@ -28,6 +28,7 @@ const LATENCY_BUCKETS: &[f64] = &[
     2.5, 5.0, 10.0,
 ];
 
+#[expect(clippy::unwrap_used, reason = "name and labels are constants")]
 static HTTP_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     IntCounterVec::new(
         Opts::new(
@@ -39,6 +40,7 @@ static HTTP_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     .unwrap()
 });
 
+#[expect(clippy::unwrap_used, reason = "name and labels are constants")]
 static HTTP_REQUEST_DURATION_SECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
@@ -51,6 +53,7 @@ static HTTP_REQUEST_DURATION_SECONDS: LazyLock<HistogramVec> = LazyLock::new(|| 
     .unwrap()
 });
 
+#[expect(clippy::unwrap_used, reason = "name and labels are constants")]
 static HTTP_RESPONSE_BYTES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     IntCounterVec::new(
         Opts::new(
@@ -62,6 +65,7 @@ static HTTP_RESPONSE_BYTES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
     .unwrap()
 });
 
+#[expect(clippy::unwrap_used, reason = "name and labels are constants")]
 static HTTP_REQUESTS_INFLIGHT: LazyLock<IntGauge> = LazyLock::new(|| {
     IntGauge::new(
         "sws_http_requests_inflight",
@@ -70,6 +74,7 @@ static HTTP_REQUESTS_INFLIGHT: LazyLock<IntGauge> = LazyLock::new(|| {
     .unwrap()
 });
 
+#[expect(clippy::unwrap_used, reason = "name and labels are constants")]
 static HTTP_CONNECTIONS_ACTIVE: LazyLock<IntGauge> = LazyLock::new(|| {
     IntGauge::new(
         "sws_http_connections_active",
@@ -91,7 +96,7 @@ static HTTP_CONNECTIONS_ACTIVE: LazyLock<IntGauge> = LazyLock::new(|| {
 /// to trusted scrapers; otherwise an unauthenticated client could
 /// enumerate vhost names, request volumes, and latency distributions
 /// (information disclosure).
-pub fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
+pub(crate) fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
     handler_opts.metrics_enabled = enabled;
     tracing::info!(enabled, "metrics endpoint");
     if enabled {
@@ -134,7 +139,7 @@ pub fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
 }
 
 /// Handles metrics requests.
-pub fn pre_process<T>(
+pub(crate) fn pre_process<T>(
     opts: &RequestHandlerOpts,
     req: &Request<T>,
 ) -> Option<Result<Response<Body>, Error>> {
@@ -186,7 +191,7 @@ pub fn pre_process<T>(
 ///
 /// `bytes` is the `Content-Length` of the response. It is not counted for
 /// `HEAD`, which sends no content.
-pub fn record_request<T>(
+pub(crate) fn record_request<T>(
     opts: &RequestHandlerOpts,
     req: &Request<T>,
     status: StatusCode,
@@ -212,22 +217,22 @@ pub fn record_request<T>(
 }
 
 /// Increments the inflight requests gauge.
-pub fn inc_requests_inflight() {
+pub(crate) fn inc_requests_inflight() {
     HTTP_REQUESTS_INFLIGHT.inc();
 }
 
 /// Decrements the inflight requests gauge.
-pub fn dec_requests_inflight() {
+pub(crate) fn dec_requests_inflight() {
     HTTP_REQUESTS_INFLIGHT.dec();
 }
 
 /// Increments the active connections gauge.
-pub fn inc_connections() {
+pub(crate) fn inc_connections() {
     HTTP_CONNECTIONS_ACTIVE.inc();
 }
 
 /// Decrements the active connections gauge.
-pub fn dec_connections() {
+pub(crate) fn dec_connections() {
     HTTP_CONNECTIONS_ACTIVE.dec();
 }
 

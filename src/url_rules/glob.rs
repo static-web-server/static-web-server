@@ -98,6 +98,7 @@ fn checked_spelling(glob: &str, kind: &str) -> Result<String> {
 /// glob quotes it, with a backslash (`\[`) or as the only member of a class (`[[]`).
 /// Fails for a class that holds such a character in any other way, and for an unclosed
 /// class.
+#[expect(clippy::string_slice, reason = "`i` and `len` end at a char boundary")]
 fn rule_spelling(glob: &str) -> Result<String> {
     let mut spelling = String::with_capacity(glob.len());
     let mut rest = glob;
@@ -123,7 +124,7 @@ fn push_percent_escape(spelling: &mut String, rest: &str) -> usize {
     let escape = rest
         .get(..3)
         .filter(|escape| escape.bytes().skip(1).all(|b| b.is_ascii_hexdigit()));
-    let byte = escape.and_then(|escape| u8::from_str_radix(&escape[1..], 16).ok());
+    let byte = escape.and_then(|escape| u8::from_str_radix(escape.strip_prefix('%')?, 16).ok());
     match (escape, byte) {
         (_, Some(b @ (b'*' | b','))) => spelling.extend(['[', char::from(b), ']']),
         (_, Some(b)) if is_kept_in_rule_paths(b) => {
@@ -215,6 +216,7 @@ impl<'a> Class<'a> {
             match (c, range) {
                 (']', Some(_)) => {
                     ranges.extend(in_range.then_some(('-', '-')));
+                    #[expect(clippy::string_slice, reason = "`i` is the offset of the `]`")]
                     let text = &rest[..=i];
                     return Some(Self {
                         text,

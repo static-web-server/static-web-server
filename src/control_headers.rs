@@ -76,8 +76,7 @@ fn get_cache_control_header(uri: &str) -> &'static HeaderValue {
     if let Some(extension) = get_file_extension(uri) {
         // Zero-allocation stack buffer optimization for lowercase conversion
         let mut buf = [0u8; 16];
-        if extension.len() <= buf.len() {
-            let ext_bytes = &mut buf[..extension.len()];
+        if let Some(ext_bytes) = buf.get_mut(..extension.len()) {
             ext_bytes.copy_from_slice(extension.as_bytes());
             ext_bytes.make_ascii_lowercase();
 

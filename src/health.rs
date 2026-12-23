@@ -25,7 +25,7 @@ const LIVENESS_PATH: &str = "/livez";
 const READINESS_PATH: &str = "/readyz";
 
 /// Initializes the health endpoints (`/livez` and `/readyz`).
-pub fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
+pub(crate) fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
     handler_opts.health = enabled;
     tracing::info!(
         enabled,
@@ -36,7 +36,7 @@ pub fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
 /// Answers `GET` and `HEAD` requests to `/livez` and `/readyz` with a `text/plain` body:
 /// `200 OK`, or `503` for `/readyz` while shutting down or without a root directory.
 /// Other requests fall through.
-pub fn pre_process<T>(
+pub(crate) fn pre_process<T>(
     opts: &RequestHandlerOpts,
     req: &Request<T>,
 ) -> Option<Result<Response<Body>, Error>> {

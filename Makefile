@@ -26,7 +26,7 @@ install:
 
 lint:
 	@rustc -vV
-	@cargo clippy --all-features -- -D warnings
+	@cargo clippy --features all -- -D warnings
 .PHONY: lint
 
 build:
@@ -284,13 +284,13 @@ crate-docs:
 crate-docs-dev:
 	@env \
 		RUSTDOCFLAGS="--cfg docsrs" \
-			cargo doc --lib --no-deps --all-features --document-private-items
+			cargo doc --lib --no-deps --features all --document-private-items
 	@echo "Crate documentation: http://localhost:8787/static_web_server"
 	@static-web-server -p 8787 -d target/doc/ \
 		& watchman-make -p 'src/**/*.rs' --run '\
 			env \
 				RUSTDOCFLAGS="--cfg docsrs" \
-					cargo doc --lib --no-deps --all-features --document-private-items'
+					cargo doc --lib --no-deps --features all --document-private-items'
 .PHONY: crate-docs-dev
 
 docs-deploy:

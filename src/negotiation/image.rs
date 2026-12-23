@@ -35,7 +35,7 @@ const SOURCE_TYPES: [(&str, &str); 4] = [
 const VARIANT_TYPES: [(&str, &str); 2] = [("avif", "image/avif"), ("webp", "image/webp")];
 
 /// Initializes image format negotiation.
-pub fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
+pub(crate) fn init(enabled: bool, handler_opts: &mut RequestHandlerOpts) {
     handler_opts.image_negotiation = enabled;
     tracing::info!(enabled, "image negotiation");
 }

@@ -25,29 +25,23 @@ pub(super) struct TraceParent<'a> {
 /// are ignored, and so are the flags other than `sampled`, which this version
 /// does not define.
 pub(super) fn parse_traceparent(value: &str) -> Option<TraceParent<'_>> {
-    let bytes = value.as_bytes();
-    // The dashes are checked before any slicing, so every slice below starts
-    // and ends at a char boundary.
-    if bytes.len() < TRACEPARENT_LEN || bytes[2] != b'-' || bytes[35] != b'-' || bytes[52] != b'-' {
+    let is_dash = |i| value.as_bytes().get(i) == Some(&b'-');
+    if !is_dash(2) || !is_dash(35) || !is_dash(52) {
         return None;
     }
 
-    let version = &bytes[..2];
-    if !is_lower_hex(version) || version == b"ff" {
+    let version = value.get(..2)?;
+    if !is_lower_hex(version.as_bytes()) || version == "ff" {
         return None;
     }
-    let valid_len = if version == b"00" {
-        bytes.len() == TRACEPARENT_LEN
-    } else {
-        bytes.len() == TRACEPARENT_LEN || bytes[TRACEPARENT_LEN] == b'-'
-    };
+    let valid_len = value.len() == TRACEPARENT_LEN || (version != "00" && is_dash(TRACEPARENT_LEN));
     if !valid_len {
         return None;
     }
 
-    let trace_id = &value[3..35];
-    let parent_id = &value[36..52];
-    let trace_flags = &value[53..55];
+    let trace_id = value.get(3..35)?;
+    let parent_id = value.get(36..52)?;
+    let trace_flags = value.get(53..TRACEPARENT_LEN)?;
     if !is_non_zero_lower_hex(trace_id.as_bytes())
         || !is_non_zero_lower_hex(parent_id.as_bytes())
         || !is_lower_hex(trace_flags.as_bytes())
@@ -56,7 +50,7 @@ pub(super) fn parse_traceparent(value: &str) -> Option<TraceParent<'_>> {
     }
     // The other flags of a higher version are unknown fields
     let trace_flags = match version {
-        b"00" => trace_flags,
+        "00" => trace_flags,
         _ if is_sampled(trace_flags) => "01",
         _ => "00",
     };

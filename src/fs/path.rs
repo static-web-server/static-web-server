@@ -153,10 +153,14 @@ fn fold_name(name: &str) -> Vec<char> {
 #[cfg(target_os = "macos")]
 fn push_in_canonical_order(folded: &mut Vec<char>, c: char) {
     let class = canonical_combining_class(c);
-    let mut at = folded.len();
-    while class != 0 && at > 0 && canonical_combining_class(folded[at - 1]) > class {
-        at -= 1;
-    }
+    let at = if class == 0 {
+        folded.len()
+    } else {
+        folded
+            .iter()
+            .rposition(|&prev| canonical_combining_class(prev) <= class)
+            .map_or(0, |i| i + 1)
+    };
     folded.insert(at, c);
 }
 
@@ -353,17 +357,18 @@ pub(crate) fn rule_path(uri_path: &str) -> Cow<'_, str> {
 #[must_use]
 pub(crate) fn names_dir(uri_path: &str) -> bool {
     let is_separator = |b: u8| b == b'/' || (cfg!(windows) && b == b'\\');
-    let mut end = [0u8; 3];
-    let mut len = 0;
+    // The last three bytes, `None` ahead of the first one
+    let mut end = [None; 3];
     for b in percent_decode_str(uri_path) {
-        end = [end[1], end[2], b];
-        len += 1;
+        let [_, second, third] = end;
+        end = [second, third, Some(b)];
     }
-    let end = &end[3 - len.min(3)..];
-    matches!(end, [] | [b'.'] | [b'.', b'.'])
-        || matches!(end, [.., sep] if is_separator(*sep))
-        || matches!(end, [.., sep, b'.'] if is_separator(*sep))
-        || matches!(end, [sep, b'.', b'.'] if is_separator(*sep))
+    match end {
+        [None, None, None | Some(b'.')] | [None, Some(b'.'), Some(b'.')] => true,
+        [Some(sep), Some(b'.'), Some(b'.')] => is_separator(sep),
+        [_, Some(sep), Some(b'.')] | [_, _, Some(sep)] => is_separator(sep),
+        [_, _, None] => false,
+    }
 }
 
 /// Returns whether `uri_path` already is its own [`rule_path`]: it starts with `/`, holds no
