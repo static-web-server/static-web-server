@@ -60,7 +60,7 @@ pub(crate) fn placeholder_before_path<'a>(
     let path_start = path_start(dest);
     #[expect(
         clippy::string_slice,
-        reason = "a match is within the text it was found in"
+        reason = "a match of an ASCII placeholder starts and ends at a char boundary"
     )]
     let placeholder = placeholders
         .find(|m| m.start() < path_start)

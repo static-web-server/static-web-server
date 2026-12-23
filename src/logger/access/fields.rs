@@ -118,6 +118,7 @@ fn user_agent_original(value: &HeaderValue) -> Option<Cow<'_, str>> {
     if value.len() <= MAX_ESCAPED_LEN {
         return Some(value);
     }
+    // The longest prefix that ends at a char boundary. `..0` always does, so one is found.
     let cut = (0..=MAX_ESCAPED_LEN)
         .rev()
         .find_map(|end| value.get(..end))
