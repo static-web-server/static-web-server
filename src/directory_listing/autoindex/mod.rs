@@ -20,7 +20,7 @@ use crate::exts::http::MethodExt;
 /// Provides directory listing support for the current request.
 /// Note that this function highly depends on `static_files::composed_file_metadata()` function
 /// which must be called first. See `static_files::handle()` for more details.
-pub fn auto_index(opts: DirListOpts<'_>) -> Result<Response<Body>, StatusCode> {
+pub(crate) fn auto_index(opts: DirListOpts<'_>) -> Result<Response<Body>, StatusCode> {
     // Note: it's safe to call `parent()` here since `filepath`
     // value always refer to a path with file ending and under
     // a root directory boundary.

@@ -577,7 +577,7 @@ impl Settings {
                                 source,
                                 status,
                                 scope: headers_entry.scope,
-                                headers: headers_entry.headers.to_owned(),
+                                headers: headers_entry.headers.clone(),
                             });
                         }
                         Some(headers_vec)
@@ -958,7 +958,7 @@ fn compile_virtual_host(
 fn compile_redirect(entry: &file::Redirects) -> Result<Redirects> {
     let rule = UrlRule::new(entry.host.as_deref(), &entry.source, &entry.destination)
         .with_context(|| format!("invalid redirect for source: {}", entry.source))?;
-    let code = entry.kind.to_owned() as u16;
+    let code = entry.kind.clone() as u16;
     let kind = StatusCode::from_u16(code)
         .with_context(|| format!("invalid redirect status code: {code}"))?;
     Ok(Redirects { rule, kind })

@@ -26,6 +26,23 @@
     )
 )]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::string_slice))]
+#![cfg_attr(
+    not(test),
+    deny(
+        unreachable_pub,
+        clippy::case_sensitive_file_extension_comparisons,
+        clippy::format_collect,
+        clippy::format_push_string,
+        clippy::implicit_clone,
+        clippy::large_futures,
+        clippy::manual_let_else,
+        clippy::match_wildcard_for_single_variants,
+        clippy::mem_forget,
+        clippy::same_functions_in_if_condition,
+        clippy::significant_drop_in_scrutinee
+    )
+)]
+#![deny(non_ascii_idents)]
 
 #[cfg(all(target_env = "musl", target_pointer_width = "64"))]
 #[global_allocator]

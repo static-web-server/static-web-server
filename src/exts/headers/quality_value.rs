@@ -107,9 +107,8 @@ impl QualityValue {
         I: Iterator<Item = &'i HeaderValue>,
     {
         let mut values = values.peekable();
-        let first = match values.next() {
-            Some(item) => item,
-            None => return Ok(HeaderValue::from_static("").into()),
+        let Some(first) = values.next() else {
+            return Ok(HeaderValue::from_static("").into());
         };
 
         if values.peek().is_none() {

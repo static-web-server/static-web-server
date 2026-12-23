@@ -107,7 +107,7 @@ async fn archive(
     let base_path = base_path.canonicalize().unwrap_or(base_path);
 
     // adapted from async_tar::Builder::append_dir_all
-    let mut stack = vec![(src_path.to_path_buf(), true, false)];
+    let mut stack = vec![(src_path.clone(), true, false)];
     while let Some((src, is_dir, is_symlink)) = stack.pop() {
         if !crate::fs::path::is_path_within_base(&src, &base_path) {
             tracing::warn!(
