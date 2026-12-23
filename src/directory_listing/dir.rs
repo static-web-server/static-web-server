@@ -3,7 +3,6 @@
 // See https://static-web-server.net/ for more information
 // Copyright (C) 2019-present Jose Quintana <joseluisq.net>
 
-use chrono::{DateTime, Local};
 use headers::{ContentLength, ContentType, HeaderMapExt};
 use http::Method;
 use hyper::Response;
@@ -13,7 +12,7 @@ use std::path::Path;
 
 use crate::body::Body;
 use crate::directory_listing::autoindex::{html_auto_index, json_auto_index};
-use crate::directory_listing::file::{FileEntry, FileType};
+use crate::directory_listing::file::{FileEntry, FileType, local_mtime};
 use crate::exts::headers::Accept;
 use crate::exts::http::append_vary_accept;
 use crate::{Context, Result};
@@ -188,7 +187,7 @@ pub(crate) fn read_dir_entries(mut opt: DirEntryOpts<'_>) -> Result<Response<Bod
             uri.push('/');
         }
 
-        let mtime = meta.modified().ok().map(DateTime::<Local>::from);
+        let mtime = meta.modified().ok().and_then(local_mtime);
 
         let entry = FileEntry {
             name,

@@ -801,4 +801,78 @@ mod tests {
             assert!(!body.contains("beside the root"), "{body}");
         }
     }
+
+    /// Lists a directory that holds one file with the given modification time (Unix seconds).
+    async fn list_with_mtime(format: &DirListFmt, mtime_secs: u64) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("dated.txt")).unwrap();
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs);
+        file.set_modified(mtime).unwrap();
+        drop(file);
+
+        let result = static_files::handle(&HandleOpts {
+            method: &Method::GET,
+            headers: &HeaderMap::new(),
+            base_path: &dir.path().to_path_buf(),
+            uri_path: "/",
+            uri_query: None,
+            rewritten_from: None,
+            #[cfg(feature = "mem-cache")]
+            memory_cache: None,
+            dir_listing: true,
+            dir_listing_order: 6,
+            dir_listing_format: format,
+            redirect_trailing_slash: true,
+            compression_static: false,
+            etag: true,
+            include_hidden: false,
+            follow_symlinks: false,
+            index_files: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download: &[],
+        })
+        .await
+        .expect("a directory without an index file must be listed");
+
+        let body = result.resp.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn dir_listing_json_mtime_is_utc() {
+        let body = list_with_mtime(&DirListFmt::Json, 1_767_323_045).await;
+        let entries: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(entries[0]["name"], "dated.txt");
+        assert_eq!(entries[0]["mtime"], "2026-01-02T03:04:05Z");
+    }
+
+    // `time` ignores `TZ` on Windows.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[cfg_attr(
+        not(any(target_arch = "x86", target_arch = "x86_64", target_vendor = "apple")),
+        ignore = "`cross` runs these targets in QEMU, where the test can't start itself again"
+    )]
+    async fn dir_listing_html_mtime_is_local_date_time() {
+        const NAME: &str = "tests::dir_listing_html_mtime_is_local_date_time";
+        const ZONE: &str = "EST5EDT,M3.2.0,M11.1.0";
+        // Re-run in a child process: setting `TZ` in this one would be unsafe.
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env("TZ", ZONE)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // One winter and one summer date, so a fixed offset can't pass.
+        for (mtime_secs, local) in [
+            (1_767_323_045, "2026-01-01 22:04:05"),
+            (1_782_961_445, "2026-07-01 23:04:05"),
+        ] {
+            let body = list_with_mtime(&DirListFmt::Html, mtime_secs).await;
+            assert!(body.contains(&format!("<td>{local}</td>")), "{body}");
+        }
+    }
 }
