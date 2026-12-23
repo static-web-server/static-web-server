@@ -95,8 +95,8 @@ pub(super) fn file_metadata<'a>(
 
                 // If no index was found, append the last index of the list
                 // to preserve the original directory-listing behavior.
-                if !resolved_exists && !index_files.is_empty() {
-                    file_path.push(index_files.last().unwrap());
+                if !resolved_exists && let Some(index) = index_files.last() {
+                    file_path.push(index);
                 }
             }
 
