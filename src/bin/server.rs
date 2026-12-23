@@ -12,17 +12,17 @@
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
     clippy::dbg_macro,
-    clippy::panic,
-    clippy::todo,
-    clippy::unimplemented,
-    clippy::unreachable
+    clippy::todo
 )]
 #![cfg_attr(
     not(test),
     deny(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
-        clippy::cast_sign_loss
+        clippy::cast_sign_loss,
+        clippy::panic,
+        clippy::unimplemented,
+        clippy::unreachable
     )
 )]
 
