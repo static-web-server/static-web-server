@@ -97,6 +97,7 @@ fn try_archive_download(
             base_path: opts.base_path,
             follow_symlinks: opts.follow_symlinks,
             include_hidden: opts.include_hidden,
+            rules: opts.dir_listing_download_rules.as_ref(),
         },
     );
     Ok(Some(resp))

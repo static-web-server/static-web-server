@@ -84,6 +84,8 @@ mod tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: false,
             etag: true,
@@ -137,6 +139,8 @@ mod tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: false,
             etag: true,
@@ -191,6 +195,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -229,6 +235,8 @@ mod tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: false,
             etag: true,
@@ -272,6 +280,8 @@ mod tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: false,
             etag: true,
@@ -312,6 +322,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -347,6 +359,8 @@ mod tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: false,
             compression_static: false,
             etag: true,
@@ -391,6 +405,8 @@ mod tests {
                     dir_listing_format: &DirListFmt::Html,
                     #[cfg(feature = "directory-listing-download")]
                     dir_listing_download: &[],
+                    #[cfg(feature = "directory-listing-download")]
+                    dir_listing_download_rules: None,
                     redirect_trailing_slash: true,
                     compression_static: false,
                     etag: true,
@@ -453,6 +469,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -494,6 +512,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -537,6 +557,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -581,6 +603,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -631,6 +655,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -683,6 +709,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -726,6 +754,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -768,6 +798,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -821,6 +853,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -865,6 +899,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -961,6 +997,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1038,6 +1076,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1101,6 +1141,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1164,6 +1206,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1228,6 +1272,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1277,6 +1323,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1343,6 +1391,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1406,6 +1456,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1469,6 +1521,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1535,6 +1589,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1591,6 +1647,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1644,6 +1702,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1714,6 +1774,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: false,
                 etag: true,
@@ -1776,6 +1838,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: true,
                 etag: true,
@@ -1818,6 +1882,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: true,
                 etag: true,
@@ -1880,6 +1946,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: true,
                 etag: true,
@@ -1926,6 +1994,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: true,
                 etag: true,
@@ -1981,6 +2051,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: true,
                 etag: true,
@@ -2019,6 +2091,8 @@ mod tests {
                 dir_listing_format: &DirListFmt::Html,
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
                 redirect_trailing_slash: true,
                 compression_static: true,
                 etag: true,
@@ -2067,6 +2141,8 @@ mod tests {
                     dir_listing_format: &DirListFmt::Html,
                     #[cfg(feature = "directory-listing-download")]
                     dir_listing_download: &[],
+                    #[cfg(feature = "directory-listing-download")]
+                    dir_listing_download_rules: None,
                     redirect_trailing_slash: true,
                     compression_static: true,
                     etag: true,
@@ -2116,6 +2192,8 @@ mod tests {
                     dir_listing_format: &DirListFmt::Html,
                     #[cfg(feature = "directory-listing-download")]
                     dir_listing_download: &[],
+                    #[cfg(feature = "directory-listing-download")]
+                    dir_listing_download_rules: None,
                     redirect_trailing_slash: true,
                     compression_static: true,
                     etag: true,
@@ -2227,6 +2305,8 @@ mod substitute_file_security_tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: true,
             etag: false,
@@ -2409,6 +2489,8 @@ mod short_name_alias_tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[DirDownloadFmt::Targz],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: false,
             etag: false,
@@ -2630,6 +2712,8 @@ mod dir_path_tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash,
             compression_static: false,
             etag: false,
@@ -2738,6 +2822,8 @@ mod streaming_tests {
             dir_listing_format: &DirListFmt::Html,
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
             redirect_trailing_slash: true,
             compression_static: false,
             etag: true,

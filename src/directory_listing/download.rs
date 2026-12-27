@@ -11,18 +11,25 @@ use async_tar::Builder;
 use headers::{ContentType, HeaderMapExt};
 use http::{HeaderValue, Method, Response};
 use mime_guess::Mime;
+use std::future::Future;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::str::FromStr;
+use std::task::{Context, Waker};
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use tracing::Instrument;
 
 use crate::Result;
 use crate::body::Body;
 use crate::exts::http::MethodExt;
+use crate::fs::path::entry_rule_path;
 use crate::handler_opts::RequestHandlerOpts;
+use crate::static_files::RequestRules;
+use crate::url_rules::RuleSources;
 
 /// query parameter key to download directory as tar.gz
 pub const DOWNLOAD_PARAM_KEY: &str = "download";
@@ -39,6 +46,28 @@ pub struct DirDownloadOpts<'a> {
     pub follow_symlinks: bool,
     /// Ignore hidden files (dotfiles).
     pub include_hidden: bool,
+    /// Redirect and rewrite rules with the request they are matched for. Entries whose
+    /// own URL matches one are left out.
+    pub rules: Option<&'a RequestRules<'a>>,
+}
+
+/// The redirect and rewrite rules an archive entry is checked against.
+struct EntryRules {
+    /// Sources of the rules that apply to the request host.
+    sources: RuleSources,
+    /// Root directory, as the paths of the entries start with it.
+    root: PathBuf,
+}
+
+impl EntryRules {
+    /// Returns whether a request for the URL of the entry at `src` would meet a rule
+    /// instead of being served the entry. So does an entry that is not below the root.
+    fn is_match(&self, src: &Path, is_dir: bool) -> bool {
+        let Ok(path) = src.strip_prefix(&self.root) else {
+            return true;
+        };
+        self.sources.is_match(&entry_rule_path(path, is_dir))
+    }
 }
 
 /// Initializes directory listing download
@@ -85,6 +114,35 @@ impl tokio::io::AsyncWrite for ChannelBuffer {
     }
 }
 
+/// A tar builder that can be dropped before its archive is complete.
+///
+/// `async_tar` panics when a builder is dropped before `finish` was called. The archive task
+/// drops its builder early when an entry fails, when the client disconnects and when the
+/// task is cancelled at shutdown.
+struct TarBuilder<W: AsyncWrite + Unpin + Send + Sync>(Builder<W>);
+
+impl<W: AsyncWrite + Unpin + Send + Sync> Deref for TarBuilder<W> {
+    type Target = Builder<W>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<W: AsyncWrite + Unpin + Send + Sync> DerefMut for TarBuilder<W> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<W: AsyncWrite + Unpin + Send + Sync> Drop for TarBuilder<W> {
+    fn drop(&mut self) {
+        // `finish` marks the builder as finished before its first write, so one poll is enough
+        let finish = pin!(self.0.finish());
+        let _ = finish.poll(&mut Context::from_waker(Waker::noop()));
+    }
+}
+
 async fn archive(
     path: PathBuf,
     src_path: PathBuf,
@@ -92,9 +150,10 @@ async fn archive(
     cb: ChannelBuffer,
     follow_symlinks: bool,
     ignore_hidden: bool,
+    rules: Option<EntryRules>,
 ) -> Result {
     let gz = GzipEncoder::with_quality(cb, async_compression::Level::Default);
-    let mut a = Builder::new(gz);
+    let mut a = TarBuilder(Builder::new(gz));
     a.follow_symlinks(follow_symlinks);
 
     // NOTE: Since it is not possible to handle error gracefully, we will
@@ -120,7 +179,10 @@ async fn archive(
         let dest = path.join(src.strip_prefix(&src_path)?);
 
         // In case of a symlink pointing to a directory, is_dir is false, but src.is_dir() will return true
-        if is_dir || (is_symlink && follow_symlinks && src.is_dir()) {
+        let is_dir = is_dir || (is_symlink && follow_symlinks && src.is_dir());
+        // A rule for a directory may not cover what is below it, so the walk goes on
+        let is_left_out = rules.as_ref().is_some_and(|r| r.is_match(&src, is_dir));
+        if is_dir {
             let mut entries = fs::read_dir(&src).await?;
             while let Some(entry) = entries.next_entry().await? {
                 // Check and ignore the current hidden file/directory (dotfile) if feature enabled
@@ -132,10 +194,10 @@ async fn archive(
                 let file_type = entry.file_type().await?;
                 stack.push((entry.path(), file_type.is_dir(), file_type.is_symlink()));
             }
-            if dest != Path::new("") {
+            if dest != Path::new("") && !is_left_out {
                 a.append_dir(&dest, &src).await?;
             }
-        } else {
+        } else if !is_left_out {
             // use append_path_with_name to handle symlink
             a.append_path_with_name(src, &dest).await?;
         }
@@ -143,7 +205,7 @@ async fn archive(
 
     a.finish().await?;
     // this is required to emit gzip CRC trailer
-    a.into_inner().await?.shutdown().await?;
+    a.get_mut().shutdown().await?;
 
     Ok(())
 }
@@ -205,6 +267,10 @@ where
         ChannelBuffer { writer: write_half },
         opts.follow_symlinks,
         !opts.include_hidden,
+        opts.rules.map(|rules| EntryRules {
+            sources: RuleSources::new(rules),
+            root: opts.base_path.to_path_buf(),
+        }),
     );
     tokio::task::spawn(task.in_current_span());
     *resp.body_mut() = body;
@@ -419,6 +485,75 @@ mod tests {
         }
     }
 
+    /// Starts the archive task of a directory that is larger than the pipe it writes to.
+    fn spawn_large_archive() -> (
+        tempfile::TempDir,
+        tokio::task::JoinHandle<crate::Result>,
+        tokio::io::DuplexStream,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let incompressible: Vec<u8> = (0u32..1 << 18)
+            .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        std::fs::write(base.join("file.bin"), incompressible).unwrap();
+
+        let (reader, writer) = tokio::io::duplex(1024);
+        let cb = super::ChannelBuffer { writer };
+        let task = super::archive("dir".into(), base.clone(), base, cb, false, false, None);
+        (dir, tokio::spawn(task), reader)
+    }
+
+    #[tokio::test]
+    async fn archive_returns_an_error_when_the_client_disconnects() {
+        use tokio::io::AsyncReadExt;
+
+        let (_dir, task, mut reader) = spawn_large_archive();
+        reader.read_exact(&mut [0; 16]).await.unwrap();
+
+        drop(reader);
+
+        let res = task.await.expect("archive task must not panic");
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn archive_task_is_cancelled_without_a_panic() {
+        use tokio::io::AsyncReadExt;
+
+        let (_dir, task, mut reader) = spawn_large_archive();
+        reader.read_exact(&mut [0; 16]).await.unwrap();
+
+        task.abort();
+
+        let err = task.await.unwrap_err();
+        assert!(err.is_cancelled(), "archive task must not panic: {err}");
+    }
+
+    #[tokio::test]
+    async fn archive_returns_an_error_when_an_entry_cannot_be_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        // The source is listed as a directory, which fails for a file
+        let file = base.join("file.txt");
+        std::fs::write(&file, "content").unwrap();
+
+        let (_reader, writer) = tokio::io::duplex(1024);
+        let cb = super::ChannelBuffer { writer };
+        let task = tokio::spawn(super::archive(
+            "dir".into(),
+            file,
+            base,
+            cb,
+            false,
+            false,
+            None,
+        ));
+
+        let res = task.await.expect("archive task must not panic");
+        assert!(res.is_err());
+    }
+
     /// The archive task logs the entries it skips, so it must keep the span of the request.
     #[tokio::test]
     async fn archive_task_keeps_the_current_span() {
@@ -455,6 +590,7 @@ mod tests {
             base_path: base.path(),
             follow_symlinks: false,
             include_hidden: true,
+            rules: None,
         };
         let resp = tracing::error_span!("request")
             .in_scope(|| super::archive_reply("dir", outside.path(), opts));

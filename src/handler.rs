@@ -44,6 +44,9 @@ use crate::{
     text_charset, virtual_hosts,
 };
 
+#[cfg(feature = "directory-listing-download")]
+use crate::url_rules;
+
 pub use crate::handler_opts::RequestHandlerOpts;
 
 /// It defines the main request handler used by the Hyper service request.
@@ -216,6 +219,8 @@ impl RequestHandler {
                     dir_listing_format,
                     #[cfg(feature = "directory-listing-download")]
                     dir_listing_download,
+                    #[cfg(feature = "directory-listing-download")]
+                    dir_listing_download_rules: url_rules::request_rules(&self.opts, req),
                     redirect_trailing_slash,
                     compression_static,
                     etag,

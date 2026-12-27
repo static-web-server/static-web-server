@@ -1,0 +1,31 @@
+[general]
+
+root = "tests/fixtures/public"
+
+[advanced]
+
+[[advanced.redirects]]
+source = "/admin/**"
+destination = "/login"
+kind = 302
+
+[[advanced.redirects]]
+source = "/docs/draft.txt"
+destination = "/login"
+kind = 302
+
+# The directory URL alone: the files below it are still served
+[[advanced.redirects]]
+source = "/docs/"
+destination = "/docs/guide.txt"
+kind = 302
+
+[[advanced.redirects]]
+host = "intranet.example"
+source = "/staff/**"
+destination = "/login"
+kind = 302
+
+[[advanced.rewrites]]
+source = "/internal/**"
+destination = "/not-available.html"

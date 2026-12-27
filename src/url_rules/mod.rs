@@ -19,6 +19,9 @@
 //! `redirect-trailing-slash` off, a directory without its trailing slash (`/dir` does not
 //! match `/dir/**`).
 //!
+//! A directory download archives many files for one request, so each entry is matched by
+//! the URL of its own path and left out when a rule applies to it.
+//!
 //! Letter case is folded for ASCII only, and only on macOS and Windows, whose default file
 //! systems ignore it. Unicode normalization and non-ASCII case are not folded, and a
 //! case-insensitive volume on Linux is not detected.
@@ -43,6 +46,11 @@ use regex_lite::Regex;
 use crate::body::Body;
 use crate::fs::path::rule_path;
 use crate::{Error, Result, error_page, handler_opts::RequestHandlerOpts};
+
+#[cfg(feature = "directory-listing-download")]
+use crate::static_files::RequestRules;
+#[cfg(feature = "directory-listing-download")]
+use hyper::header::HOST;
 
 pub use destination::{build_placeholder_replacer, replace_placeholders};
 pub(crate) use glob::to_matcher;
@@ -98,12 +106,17 @@ impl UrlRule {
     /// Returns whether the rule applies to a request for `uri_path` addressed to `host`.
     #[must_use]
     fn is_match(&self, host: Option<&RequestHost<'_>>, uri_path: &str) -> bool {
-        let host_matches = match (&self.host, host) {
+        self.is_for_host(host) && self.source.is_match(uri_path)
+    }
+
+    /// Returns whether the rule applies to requests addressed to `host`.
+    #[must_use]
+    fn is_for_host(&self, host: Option<&RequestHost<'_>>) -> bool {
+        match (&self.host, host) {
             (None, _) => true,
             (Some(rule), Some(host)) => rule.matches(host),
             (Some(_), None) => false,
-        };
-        host_matches && self.source.is_match(uri_path)
+        }
     }
 
     /// Resolves the destination for `uri`: placeholders replaced by the captures of its
@@ -166,6 +179,55 @@ pub(crate) fn find_for<'a, R: AsRef<UrlRule>>(
     rules
         .iter()
         .find(|rule| rule.as_ref().is_match(host, uri_path))
+}
+
+/// Returns the redirect and rewrite rules with the URI and `Host` of `req`, `None` when
+/// no rule is configured.
+#[cfg(feature = "directory-listing-download")]
+pub(crate) fn request_rules<'a, T>(
+    opts: &'a RequestHandlerOpts,
+    req: &'a Request<T>,
+) -> Option<RequestRules<'a>> {
+    let advanced = opts.advanced_opts.as_ref()?;
+    let redirects = advanced.redirects.as_deref().unwrap_or_default();
+    let rewrites = advanced.rewrites.as_deref().unwrap_or_default();
+    if redirects.is_empty() && rewrites.is_empty() {
+        return None;
+    }
+    Some(RequestRules {
+        uri: req.uri(),
+        host: req.headers().get(HOST),
+        redirects,
+        rewrites,
+    })
+}
+
+/// Sources of the redirect and rewrite rules that apply to requests addressed to one
+/// host. Owned, so a task can match paths against them after the request is gone.
+#[cfg(feature = "directory-listing-download")]
+pub(crate) struct RuleSources(Vec<Regex>);
+
+#[cfg(feature = "directory-listing-download")]
+impl RuleSources {
+    /// Collects the sources of the rules that apply to the host of the request of
+    /// `rules`.
+    pub(crate) fn new(rules: &RequestRules<'_>) -> Self {
+        let host = RequestHost::new(rules.uri, rules.host);
+        let redirects = rules.redirects.iter().map(AsRef::<UrlRule>::as_ref);
+        let rewrites = rules.rewrites.iter().map(AsRef::<UrlRule>::as_ref);
+        let sources = redirects
+            .chain(rewrites)
+            .filter(|rule| rule.is_for_host(host.as_ref()))
+            .map(|rule| rule.source.clone());
+        Self(sources.collect())
+    }
+
+    /// Returns whether a request for the rule path `uri_path` meets a rule: a source
+    /// matches it, or it is longer than [`MAX_URI_LEN_FOR_REGEX`] and answered `414`.
+    #[must_use]
+    pub(crate) fn is_match(&self, uri_path: &str) -> bool {
+        is_too_long(uri_path) || self.0.iter().any(|source| source.is_match(uri_path))
+    }
 }
 
 /// Returns whether the rule path `uri_path` is too long to be matched against rules.
@@ -328,6 +390,54 @@ mod tests {
         assert!(UrlRule::new(Some("http://a.example"), "/a", "/b").is_err());
         assert!(UrlRule::new(None, "/{a", "/b").is_err());
         assert!(UrlRule::new(None, "/a", "/b c").is_err());
+    }
+
+    #[cfg(feature = "directory-listing-download")]
+    mod rule_sources {
+        use super::super::{MAX_URI_LEN_FOR_REGEX, RuleSources, UrlRule};
+        use crate::settings::{Redirects, Rewrites};
+        use crate::static_files::RequestRules;
+        use hyper::{StatusCode, Uri};
+
+        fn sources(uri: &str) -> RuleSources {
+            let rule = |host, source| UrlRule::new(host, source, "/dest").unwrap();
+            let redirects =
+                [("a.example", "/a/**"), ("b.example", "/b/**")].map(|(host, source)| Redirects {
+                    rule: rule(Some(host), source),
+                    kind: StatusCode::FOUND,
+                });
+            let rewrites = [Rewrites {
+                rule: rule(None, "/any/**"),
+            }];
+            let uri: Uri = uri.parse().unwrap();
+            RuleSources::new(&RequestRules {
+                uri: &uri,
+                host: None,
+                redirects: &redirects,
+                rewrites: &rewrites,
+            })
+        }
+
+        #[test]
+        fn rule_sources_are_those_of_the_request_host() {
+            let for_a = sources("http://a.example/");
+            assert!(for_a.is_match("/a/file"));
+            assert!(for_a.is_match("/any/file"));
+            assert!(!for_a.is_match("/b/file"));
+            assert!(!for_a.is_match("/file"));
+
+            let for_no_host = sources("/");
+            assert!(for_no_host.is_match("/any/"));
+            assert!(!for_no_host.is_match("/a/file"));
+        }
+
+        #[test]
+        fn rule_sources_match_paths_longer_than_the_cap() {
+            let sources = sources("/");
+            let at_cap = ["/", &"x".repeat(MAX_URI_LEN_FOR_REGEX - 1)].concat();
+            assert!(!sources.is_match(&at_cap));
+            assert!(sources.is_match(&[&at_cap, "x"].concat()));
+        }
     }
 
     /// `MAX_URI_LEN_FOR_REGEX` is a security/perf invariant; keep it as a tripwire.

@@ -12,8 +12,10 @@ mod tests {
     use headers::HeaderMap;
     use http::{Method, StatusCode};
     use http_body_util::BodyExt;
+    use hyper::Request;
     use std::{
         collections::HashSet,
+        net::SocketAddr,
         path::{Path, PathBuf},
         pin::Pin,
     };
@@ -27,6 +29,10 @@ mod tests {
 
     use static_web_server::directory_listing::download::{DOWNLOAD_PARAM_KEY, DirDownloadFmt};
     use static_web_server::is_path_within_base;
+    use static_web_server::settings::cli::General;
+    use static_web_server::testing::fixtures::{
+        REMOTE_ADDR, fixture_req_handler, fixture_req_handler_opts, fixture_settings,
+    };
 
     const METHODS: [Method; 8] = [
         Method::CONNECT,
@@ -208,6 +214,7 @@ mod tests {
             follow_symlinks,
             index_files: &[],
             dir_listing_download: &[DirDownloadFmt::Targz],
+            dir_listing_download_rules: None,
         })
         .await
         .expect("download handle");
@@ -267,6 +274,7 @@ mod tests {
                 follow_symlinks,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -300,6 +308,7 @@ mod tests {
                                 base_path: &base_path,
                                 follow_symlinks,
                                 include_hidden: true,
+                                rules: None,
                             },
                         )
                         .await;
@@ -354,6 +363,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -420,6 +430,7 @@ mod tests {
                 follow_symlinks,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -453,6 +464,7 @@ mod tests {
                                 base_path: &base_path,
                                 follow_symlinks,
                                 include_hidden: true,
+                                rules: None,
                             },
                         )
                         .await;
@@ -497,6 +509,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[],
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -603,5 +616,204 @@ mod tests {
             "archive must include safe.txt or ok_link: {paths:?}"
         );
         assert_no_outside_leak(&paths, &contents);
+    }
+
+    /// The archive task is detached, so only the panic hook sees it panic.
+    #[tokio::test]
+    async fn dir_listing_download_dropped_body_does_not_panic() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let has_panicked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&has_panicked);
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.to_string().contains("Builder dropped") {
+                flag.store(true, Ordering::SeqCst);
+            }
+            previous_hook(info);
+        }));
+
+        // An archive that doesn't fit the 64 KiB pipe between the task and the body
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().canonicalize().unwrap();
+        let incompressible: Vec<u8> = (0u32..1 << 18)
+            .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        std::fs::write(base_path.join("file.bin"), incompressible).unwrap();
+
+        let result = static_files::handle(&HandleOpts {
+            method: &Method::GET,
+            headers: &HeaderMap::new(),
+            base_path: &base_path,
+            uri_path: "/",
+            uri_query: Some(DOWNLOAD_PARAM_KEY),
+            rewritten_from: None,
+            #[cfg(feature = "mem-cache")]
+            memory_cache: None,
+            dir_listing: true,
+            dir_listing_order: 1,
+            dir_listing_format: &DirListFmt::Html,
+            redirect_trailing_slash: true,
+            compression_static: false,
+            etag: true,
+            include_hidden: true,
+            follow_symlinks: false,
+            index_files: &[],
+            dir_listing_download: &[DirDownloadFmt::Targz],
+            dir_listing_download_rules: None,
+        })
+        .await
+        .expect("download handle");
+
+        let mut body = result.resp.into_body();
+        body.frame().await.expect("first frame").expect("frame");
+        drop(body);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        assert!(
+            !has_panicked.load(Ordering::SeqCst),
+            "archive task panicked"
+        );
+    }
+
+    /// Root with one file per rule of `toml/dir_listing_download_rules.toml`, each
+    /// holding its own path.
+    fn create_rules_fixture() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let webroot = tmp.path().join("www");
+        for file in [
+            "public.txt",
+            "not-available.html",
+            "admin/report.txt",
+            "admin/sub/deep.txt",
+            "internal/notes.txt",
+            "docs/guide.txt",
+            "docs/draft.txt",
+            "staff/rota.txt",
+        ] {
+            let path = webroot.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("create dir");
+            std::fs::write(path, file).expect("write file");
+        }
+        (tmp, webroot)
+    }
+
+    /// Requests `uri` through the whole pipeline, with the rules of
+    /// `toml/dir_listing_download_rules.toml` when `with_rules` is set, and returns the
+    /// archive member paths and the concatenated file contents.
+    async fn download_through_handler(
+        webroot: &Path,
+        uri: &str,
+        with_rules: bool,
+        redirect_trailing_slash: bool,
+    ) -> (HashSet<PathBuf>, String) {
+        let opts = fixture_settings("toml/dir_listing_download_rules.toml");
+        let general = General {
+            root: webroot.to_path_buf(),
+            directory_listing: true,
+            directory_listing_download: vec![DirDownloadFmt::Targz],
+            redirect_trailing_slash,
+            ..opts.general
+        };
+        let advanced = opts.advanced.filter(|_| with_rules);
+        let req_handler = fixture_req_handler(fixture_req_handler_opts(general, advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        let mut req = Request::new(());
+        *req.uri_mut() = uri.parse().unwrap();
+        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(res.headers()["content-type"], "application/gzip", "{uri}");
+
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let (paths, contents) = inspect_tarball_paths_and_contents(&body).await;
+        (paths, String::from_utf8(contents).unwrap())
+    }
+
+    fn paths_of(paths: &[&str]) -> HashSet<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    #[tokio::test]
+    async fn download_without_rules_keeps_every_entry() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let (paths, _) =
+            download_through_handler(&webroot, "http://localhost/?download", false, true).await;
+
+        let expected = paths_of(&[
+            "www",
+            "www/public.txt",
+            "www/not-available.html",
+            "www/admin",
+            "www/admin/report.txt",
+            "www/admin/sub",
+            "www/admin/sub/deep.txt",
+            "www/internal",
+            "www/internal/notes.txt",
+            "www/docs",
+            "www/docs/guide.txt",
+            "www/docs/draft.txt",
+            "www/staff",
+            "www/staff/rota.txt",
+        ]);
+        assert_eq!(paths, expected);
+    }
+
+    /// A file that a redirect or rewrite rule keeps from a request for its own URL must
+    /// not come out through the archive of a directory above it.
+    #[tokio::test]
+    async fn download_leaves_out_entries_matching_a_rule() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let (paths, contents) =
+            download_through_handler(&webroot, "http://localhost/?download", true, true).await;
+
+        // `/docs/` matches a rule of its own, which the files below it don't. The rule
+        // for `/staff/**` is for another host
+        let expected = paths_of(&[
+            "www",
+            "www/public.txt",
+            "www/not-available.html",
+            "www/docs/guide.txt",
+            "www/staff",
+            "www/staff/rota.txt",
+        ]);
+        assert_eq!(paths, expected);
+        for kept_out in [
+            "admin/report.txt",
+            "admin/sub/deep.txt",
+            "internal/notes.txt",
+            "docs/draft.txt",
+        ] {
+            assert!(!contents.contains(kept_out), "{kept_out} must be left out");
+        }
+    }
+
+    #[tokio::test]
+    async fn download_applies_the_rules_of_the_request_host() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let uri = "http://intranet.example/?download";
+        let (paths, contents) = download_through_handler(&webroot, uri, true, true).await;
+
+        assert!(paths.contains(Path::new("www/public.txt")));
+        assert!(!paths.contains(Path::new("www/staff")));
+        assert!(!paths.contains(Path::new("www/staff/rota.txt")));
+        assert!(!contents.contains("staff/rota.txt"));
+    }
+
+    /// With `redirect-trailing-slash` off, `/admin` matches no rule for `/admin/**` and
+    /// is served as the directory, whose entries the rule still covers.
+    #[tokio::test]
+    async fn download_of_dir_without_trailing_slash_leaves_out_its_ruled_entries() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let uri = "http://localhost/admin?download";
+        let (paths, contents) = download_through_handler(&webroot, uri, true, false).await;
+
+        assert_eq!(paths, HashSet::new());
+        assert_eq!(contents, "");
     }
 }
