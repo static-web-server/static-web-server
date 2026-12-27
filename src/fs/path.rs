@@ -230,14 +230,33 @@ pub(crate) fn rule_path(uri_path: &str) -> Cow<'_, str> {
     }
     let path_decoded = decode_tail_path(uri_path);
     let mut path = String::with_capacity(uri_path.len());
-    for comp in path_decoded.components().filter_map(served_component) {
-        path.push('/');
-        path.extend(percent_encode(comp.as_encoded_bytes(), RULE_PATH_ENCODE));
-    }
+    push_rule_segments(&mut path, &path_decoded);
     if names_dir(uri_path) || path.is_empty() {
         path.push('/');
     }
     Cow::Owned(path)
+}
+
+/// Returns the [`rule_path`] of the URL that serves the file or directory at `path`,
+/// which is relative to the root. A directory gets a trailing `/`.
+#[cfg(feature = "directory-listing-download")]
+#[must_use]
+pub(crate) fn entry_rule_path(path: &Path, is_dir: bool) -> String {
+    let mut rule_path = String::with_capacity(path.as_os_str().len() + 2);
+    push_rule_segments(&mut rule_path, path);
+    if is_dir || rule_path.is_empty() {
+        rule_path.push('/');
+    }
+    rule_path
+}
+
+/// Appends the segments of `path` that [`sanitize_path`] serves to `rule_path`, each
+/// after a `/` and percent-encoded.
+fn push_rule_segments(rule_path: &mut String, path: &Path) {
+    for comp in path.components().filter_map(served_component) {
+        rule_path.push('/');
+        rule_path.extend(percent_encode(comp.as_encoded_bytes(), RULE_PATH_ENCODE));
+    }
 }
 
 /// Returns whether a request path names a directory: once percent-decoded, it is empty,
@@ -532,6 +551,23 @@ mod tests {
             ("", "/"),
         ] {
             assert_eq!(rule_path(path), expected, "{path}");
+        }
+    }
+
+    #[cfg(feature = "directory-listing-download")]
+    #[test]
+    fn entry_rule_path_is_the_rule_path_of_the_entry_url() {
+        for (path, is_dir, expected) in [
+            ("", true, "/"),
+            ("admin", true, "/admin/"),
+            ("admin/report.txt", false, "/admin/report.txt"),
+            ("a b/café.txt", false, "/a%20b/caf%C3%A9.txt"),
+            ("a%2Fb", false, "/a%252Fb"),
+            ("a/./b", true, "/a/b/"),
+        ] {
+            let entry = super::entry_rule_path(Path::new(path), is_dir);
+            assert_eq!(entry, expected, "{path}");
+            assert_eq!(rule_path(&entry), entry, "{path}");
         }
     }
 

@@ -319,7 +319,7 @@ impl RequestHandler {
                 let uri_path = uri_path_md.as_deref().unwrap_or(req.uri().path());
 
                 // Static files
-                let (resp, file_path) = match static_files::handle(&HandleOpts {
+                let handle_opts = HandleOpts {
                     method: req.method(),
                     headers: req.headers(),
                     #[cfg(feature = "experimental")]
@@ -340,9 +340,14 @@ impl RequestHandler {
                     ignore_hidden_files,
                     index_files,
                     disable_symlinks,
-                })
-                .await
-                {
+                };
+                let handled = static_files::handle_with_rules(
+                    &handle_opts,
+                    #[cfg(feature = "directory-listing-download")]
+                    redirects::request_rules(&self.opts, req),
+                )
+                .await;
+                let (resp, file_path) = match handled {
                     // An `OPTIONS` reply isn't a file, so custom headers
                     // match it by the request URI only
                     Ok(result) if req.method().is_options() => (result.resp, None),

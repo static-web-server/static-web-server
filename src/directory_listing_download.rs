@@ -28,8 +28,10 @@ use tokio::io;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::Result;
+use crate::fs::path::entry_rule_path;
 use crate::handler::RequestHandlerOpts;
 use crate::http_ext::MethodExt;
+use crate::redirects::{RequestRules, RuleSources};
 
 /// query parameter key to download directory as tar.gz
 pub const DOWNLOAD_PARAM_KEY: &str = "download";
@@ -58,6 +60,25 @@ pub struct DirDownloadOpts<'a> {
     pub disable_symlinks: bool,
     /// Ignore hidden files (dotfiles).
     pub ignore_hidden_files: bool,
+}
+
+/// The redirect and rewrite rules an archive entry is checked against.
+struct EntryRules {
+    /// Sources of the rules that apply to the request host.
+    sources: RuleSources,
+    /// Root directory, as the paths of the entries start with it.
+    root: PathBuf,
+}
+
+impl EntryRules {
+    /// Returns whether a request for the URL of the entry at `src` would meet a rule
+    /// instead of being served the entry. So does an entry that is not below the root.
+    fn is_match(&self, src: &Path, is_dir: bool) -> bool {
+        let Ok(path) = src.strip_prefix(&self.root) else {
+            return true;
+        };
+        self.sources.is_match(&entry_rule_path(path, is_dir))
+    }
 }
 
 /// Initializes directory listing download
@@ -151,6 +172,7 @@ async fn archive(
     cb: ChannelBuffer,
     follow_symlinks: bool,
     ignore_hidden: bool,
+    rules: Option<EntryRules>,
 ) -> Result {
     let gz = GzipEncoder::with_quality(cb, async_compression::Level::Default);
     let mut a = TarBuilder(Builder::new(gz));
@@ -179,7 +201,10 @@ async fn archive(
         let dest = path.join(src.strip_prefix(&src_path)?);
 
         // In case of a symlink pointing to a directory, is_dir is false, but src.is_dir() will return true
-        if is_dir || (is_symlink && follow_symlinks && src.is_dir()) {
+        let is_dir = is_dir || (is_symlink && follow_symlinks && src.is_dir());
+        // A rule for a directory may not cover what is below it, so the walk goes on
+        let is_left_out = rules.as_ref().is_some_and(|r| r.is_match(&src, is_dir));
+        if is_dir {
             let mut entries = fs::read_dir(&src).await?;
             while let Some(entry) = entries.next_entry().await? {
                 // Check and ignore the current hidden file/directory (dotfile) if feature enabled
@@ -191,10 +216,10 @@ async fn archive(
                 let file_type = entry.file_type().await?;
                 stack.push((entry.path(), file_type.is_dir(), file_type.is_symlink()));
             }
-            if dest != Path::new("") {
+            if dest != Path::new("") && !is_left_out {
                 a.append_dir(&dest, &src).await?;
             }
-        } else {
+        } else if !is_left_out {
             // use append_path_with_name to handle symlink
             a.append_path_with_name(src, &dest).await?;
         }
@@ -213,6 +238,21 @@ async fn archive(
 /// An async task will be spawned to asynchronously write compressed data to the
 /// response body.
 pub fn archive_reply<P, Q>(path: P, src_path: Q, opts: DirDownloadOpts<'_>) -> Response<Body>
+where
+    P: AsRef<Path>,
+    Q: AsRef<Path>,
+{
+    archive_reply_with_rules(path, src_path, opts, None)
+}
+
+/// Does what [`archive_reply`] does, and leaves out the entries whose own URL matches one
+/// of `rules`, the redirect and rewrite rules with the request they are matched for.
+pub(crate) fn archive_reply_with_rules<P, Q>(
+    path: P,
+    src_path: Q,
+    opts: DirDownloadOpts<'_>,
+    rules: Option<&RequestRules<'_>>,
+) -> Response<Body>
 where
     P: AsRef<Path>,
     Q: AsRef<Path>,
@@ -257,6 +297,10 @@ where
         ChannelBuffer { s: tx },
         !opts.disable_symlinks,
         opts.ignore_hidden_files,
+        rules.map(|rules| EntryRules {
+            sources: RuleSources::new(rules),
+            root: opts.base_path.to_path_buf(),
+        }),
     ));
     *resp.body_mut() = body;
 
@@ -391,7 +435,7 @@ mod tests {
 
         let (tx, body) = hyper::Body::channel();
         let cb = super::ChannelBuffer { s: tx };
-        let task = super::archive("dir".into(), base.clone(), base, cb, false, false);
+        let task = super::archive("dir".into(), base.clone(), base, cb, false, false, None);
         (dir, tokio::spawn(task), body)
     }
 
@@ -431,7 +475,15 @@ mod tests {
 
         let (tx, _body) = hyper::Body::channel();
         let cb = super::ChannelBuffer { s: tx };
-        let task = tokio::spawn(super::archive("dir".into(), file, base, cb, false, false));
+        let task = tokio::spawn(super::archive(
+            "dir".into(),
+            file,
+            base,
+            cb,
+            false,
+            false,
+            None,
+        ));
 
         let res = task.await.expect("archive task must not panic");
         assert!(res.is_err());

@@ -36,8 +36,10 @@ use crate::{
 
 #[cfg(feature = "directory-listing-download")]
 use crate::directory_listing_download::{
-    DOWNLOAD_PARAM_KEY, DirDownloadFmt, DirDownloadOpts, archive_reply,
+    DOWNLOAD_PARAM_KEY, DirDownloadFmt, DirDownloadOpts, archive_reply_with_rules,
 };
+#[cfg(feature = "directory-listing-download")]
+use crate::redirects::RequestRules;
 
 const DEFAULT_INDEX_FILES: &[&str; 1] = &["index.html"];
 
@@ -435,6 +437,20 @@ fn options_reply() -> Response<Body> {
 /// The server entry point to handle incoming requests which map to specific files
 /// on file system and return a file response.
 pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusCode> {
+    handle_with_rules(
+        opts,
+        #[cfg(feature = "directory-listing-download")]
+        None,
+    )
+    .await
+}
+
+/// Does what [`handle`] does. A directory download leaves out the entries that `rules`
+/// match, which are the redirect and rewrite rules with the request they are matched for.
+pub(crate) async fn handle_with_rules(
+    opts: &HandleOpts<'_>,
+    #[cfg(feature = "directory-listing-download")] rules: Option<RequestRules<'_>>,
+) -> Result<StaticFileResponse, StatusCode> {
     let method = opts.method;
     // Check if current HTTP method for incoming request is supported
     if !method.is_allowed() {
@@ -583,7 +599,7 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
             let mut fp = file_path.clone();
             fp.pop();
             if let Some(filename) = fp.file_name() {
-                let resp = archive_reply(
+                let resp = archive_reply_with_rules(
                     filename,
                     &fp,
                     DirDownloadOpts {
@@ -592,6 +608,7 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
                         disable_symlinks: opts.disable_symlinks,
                         ignore_hidden_files: opts.ignore_hidden_files,
                     },
+                    rules.as_ref(),
                 );
                 return Ok(StaticFileResponse {
                     resp,

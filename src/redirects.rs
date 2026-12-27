@@ -26,6 +26,9 @@ use regex_lite::Regex;
 use crate::fs::path::rule_path;
 use crate::{Error, error_page, handler::RequestHandlerOpts, settings::Redirects};
 
+#[cfg(feature = "directory-listing-download")]
+use crate::settings::Rewrites;
+
 /// Maximum URI length (bytes) that will be fed to the redirect regex
 /// engine. Requests above this size are rejected with `414 URI Too Long`.
 ///
@@ -48,15 +51,7 @@ pub(crate) fn pre_process<T>(
     if uri_path.len() > MAX_URI_LEN_FOR_REGEX {
         return Some(uri_too_long(opts, req));
     }
-    let host = req
-        .headers()
-        .get(http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let mut uri_host = uri.host().unwrap_or(host).to_owned();
-    if let Some(uri_port) = uri.port_u16() {
-        uri_host.push_str(&format!(":{uri_port}"));
-    }
+    let uri_host = request_host(uri, req.headers().get(http::header::HOST));
     let uri_path = rule_path(uri_path);
     let matched = get_redirection(&uri_host, &uri_path, Some(redirects))?;
     let mut dest = match replace_placeholders(
@@ -91,6 +86,81 @@ pub(crate) fn pre_process<T>(
             opts,
             req,
         ),
+    }
+}
+
+/// Returns the host of a request as the `host` of a redirect rule is compared to it: the
+/// host of `uri`, or else the `Host` header, followed by the port of `uri` if it has one.
+fn request_host(uri: &hyper::Uri, host: Option<&HeaderValue>) -> String {
+    let host = host.and_then(|v| v.to_str().ok()).unwrap_or("");
+    let mut uri_host = uri.host().unwrap_or(host).to_owned();
+    if let Some(uri_port) = uri.port_u16() {
+        uri_host.push_str(&format!(":{uri_port}"));
+    }
+    uri_host
+}
+
+/// Redirect and rewrite rules, with the URI and `Host` of the request they are matched
+/// for.
+#[cfg(feature = "directory-listing-download")]
+pub(crate) struct RequestRules<'a> {
+    /// Request URI. Its host, if any, is the request host.
+    pub(crate) uri: &'a hyper::Uri,
+    /// `Host` header of the request.
+    pub(crate) host: Option<&'a HeaderValue>,
+    /// Redirect rules from the config file.
+    pub(crate) redirects: &'a [Redirects],
+    /// Rewrite rules from the config file.
+    pub(crate) rewrites: &'a [Rewrites],
+}
+
+/// Returns the redirect and rewrite rules with the URI and `Host` of `req`, `None` when
+/// no rule is configured.
+#[cfg(feature = "directory-listing-download")]
+pub(crate) fn request_rules<'a, T>(
+    opts: &'a RequestHandlerOpts,
+    req: &'a Request<T>,
+) -> Option<RequestRules<'a>> {
+    let advanced = opts.advanced_opts.as_ref()?;
+    let redirects = advanced.redirects.as_deref().unwrap_or_default();
+    let rewrites = advanced.rewrites.as_deref().unwrap_or_default();
+    if redirects.is_empty() && rewrites.is_empty() {
+        return None;
+    }
+    Some(RequestRules {
+        uri: req.uri(),
+        host: req.headers().get(http::header::HOST),
+        redirects,
+        rewrites,
+    })
+}
+
+/// Sources of the redirect and rewrite rules that apply to requests addressed to one
+/// host. Owned, so a task can match paths against them after the request is gone.
+#[cfg(feature = "directory-listing-download")]
+pub(crate) struct RuleSources(Vec<Regex>);
+
+#[cfg(feature = "directory-listing-download")]
+impl RuleSources {
+    /// Collects the sources of the rules that apply to the host of the request of
+    /// `rules`.
+    pub(crate) fn new(rules: &RequestRules<'_>) -> Self {
+        let uri_host = request_host(rules.uri, rules.host);
+        let redirects = rules
+            .redirects
+            .iter()
+            .filter(|redirect| redirect.host.as_ref().is_none_or(|host| *host == uri_host))
+            .map(|redirect| redirect.source.clone());
+        let rewrites = rules.rewrites.iter().map(|rewrite| rewrite.source.clone());
+        Self(redirects.chain(rewrites).collect())
+    }
+
+    /// Returns whether a request for the rule path `uri_path` meets a rule: a source
+    /// matches it, or it is longer than [`MAX_URI_LEN_FOR_REGEX`] and answered `414`.
+    #[must_use]
+    pub(crate) fn is_match(&self, uri_path: &str) -> bool {
+        uri_path.len() > MAX_URI_LEN_FOR_REGEX
+            || self.0.iter().any(|source| source.is_match(uri_path))
     }
 }
 
@@ -421,6 +491,55 @@ mod tests {
                 replacer: r4,
             },
         ]
+    }
+
+    #[cfg(feature = "directory-listing-download")]
+    mod rule_sources {
+        use super::super::{MAX_URI_LEN_FOR_REGEX, RequestRules, RuleSources};
+        use super::get_redirects;
+        use crate::settings::{Rewrites, build_placeholder_replacer};
+        use hyper::Uri;
+        use regex_lite::Regex;
+
+        fn sources(uri: &str) -> RuleSources {
+            let redirects = get_redirects();
+            let source = Regex::new(r"/rewritten/(.*)").unwrap();
+            let rewrites = [Rewrites {
+                replacer: build_placeholder_replacer(&source),
+                source,
+                destination: "/destination".into(),
+                redirect: None,
+            }];
+            let uri: Uri = uri.parse().unwrap();
+            RuleSources::new(&RequestRules {
+                uri: &uri,
+                host: None,
+                redirects: &redirects,
+                rewrites: &rewrites,
+            })
+        }
+
+        #[test]
+        fn rule_sources_are_those_of_the_request_host() {
+            let for_host = sources("http://example.com/");
+            assert!(for_host.is_match("/source1"));
+            assert!(for_host.is_match("/source2"));
+            assert!(for_host.is_match("/rewritten/file"));
+            assert!(!for_host.is_match("/source3/file"));
+            assert!(!for_host.is_match("/file"));
+
+            let for_no_host = sources("/");
+            assert!(for_no_host.is_match("/source1"));
+            assert!(!for_no_host.is_match("/source2"));
+        }
+
+        #[test]
+        fn rule_sources_match_paths_longer_than_the_cap() {
+            let sources = sources("/");
+            let at_cap = ["/", &"x".repeat(MAX_URI_LEN_FOR_REGEX - 1)].concat();
+            assert!(!sources.is_match(&at_cap));
+            assert!(sources.is_match(&[&at_cap, "x"].concat()));
+        }
     }
 
     fn is_redirect(result: Option<Result<Response<Body>, Error>>) -> Option<(StatusCode, String)> {
