@@ -61,6 +61,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -100,6 +102,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -152,6 +156,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -204,6 +210,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -243,6 +251,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -306,6 +316,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -387,6 +399,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -441,6 +455,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -494,6 +510,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -547,6 +564,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[],
+                dir_listing_download_rules: None,
             })
             .await
             {
@@ -624,6 +642,8 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
         })
         .await
         .expect("handle should succeed for GET on a readable directory");
@@ -676,6 +696,8 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
         })
         .await
         .expect("handle should succeed for GET on a readable directory");
@@ -710,6 +732,8 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
         })
         .await
         .expect("handle should succeed for GET on a readable directory");
@@ -749,6 +773,8 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             .expect("handle should succeed for GET on a readable directory");
@@ -788,6 +814,8 @@ mod tests {
                 index_files: &["index.html", "index.htm"],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
+                #[cfg(feature = "directory-listing-download")]
+                dir_listing_download_rules: None,
             })
             .await
             .expect("a root without an index file must be listed");
@@ -830,6 +858,8 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
+            #[cfg(feature = "directory-listing-download")]
+            dir_listing_download_rules: None,
         })
         .await
         .expect("a directory without an index file must be listed");
