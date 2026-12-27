@@ -604,4 +604,62 @@ mod tests {
         );
         assert_no_outside_leak(&paths, &contents);
     }
+
+    /// The archive task is detached, so only the panic hook sees it panic.
+    #[tokio::test]
+    async fn dir_listing_download_dropped_body_does_not_panic() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let has_panicked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&has_panicked);
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.to_string().contains("Builder dropped") {
+                flag.store(true, Ordering::SeqCst);
+            }
+            previous_hook(info);
+        }));
+
+        // An archive that doesn't fit the 64 KiB pipe between the task and the body
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().canonicalize().unwrap();
+        let incompressible: Vec<u8> = (0u32..1 << 18)
+            .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        std::fs::write(base_path.join("file.bin"), incompressible).unwrap();
+
+        let result = static_files::handle(&HandleOpts {
+            method: &Method::GET,
+            headers: &HeaderMap::new(),
+            base_path: &base_path,
+            uri_path: "/",
+            uri_query: Some(DOWNLOAD_PARAM_KEY),
+            rewritten_from: None,
+            #[cfg(feature = "mem-cache")]
+            memory_cache: None,
+            dir_listing: true,
+            dir_listing_order: 1,
+            dir_listing_format: &DirListFmt::Html,
+            redirect_trailing_slash: true,
+            compression_static: false,
+            etag: true,
+            include_hidden: true,
+            follow_symlinks: false,
+            index_files: &[],
+            dir_listing_download: &[DirDownloadFmt::Targz],
+        })
+        .await
+        .expect("download handle");
+
+        let mut body = result.resp.into_body();
+        body.frame().await.expect("first frame").expect("frame");
+        drop(body);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        assert!(
+            !has_panicked.load(Ordering::SeqCst),
+            "archive task panicked"
+        );
+    }
 }

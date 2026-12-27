@@ -11,11 +11,15 @@ use async_tar::Builder;
 use headers::{ContentType, HeaderMapExt};
 use http::{HeaderValue, Method, Response};
 use mime_guess::Mime;
+use std::future::Future;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::str::FromStr;
+use std::task::{Context, Waker};
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use tracing::Instrument;
 
@@ -85,6 +89,35 @@ impl tokio::io::AsyncWrite for ChannelBuffer {
     }
 }
 
+/// A tar builder that can be dropped before its archive is complete.
+///
+/// `async_tar` panics when a builder is dropped before `finish` was called. The archive task
+/// drops its builder early when an entry fails, when the client disconnects and when the
+/// task is cancelled at shutdown.
+struct TarBuilder<W: AsyncWrite + Unpin + Send + Sync>(Builder<W>);
+
+impl<W: AsyncWrite + Unpin + Send + Sync> Deref for TarBuilder<W> {
+    type Target = Builder<W>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<W: AsyncWrite + Unpin + Send + Sync> DerefMut for TarBuilder<W> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<W: AsyncWrite + Unpin + Send + Sync> Drop for TarBuilder<W> {
+    fn drop(&mut self) {
+        // `finish` marks the builder as finished before its first write, so one poll is enough
+        let finish = pin!(self.0.finish());
+        let _ = finish.poll(&mut Context::from_waker(Waker::noop()));
+    }
+}
+
 async fn archive(
     path: PathBuf,
     src_path: PathBuf,
@@ -94,7 +127,7 @@ async fn archive(
     ignore_hidden: bool,
 ) -> Result {
     let gz = GzipEncoder::with_quality(cb, async_compression::Level::Default);
-    let mut a = Builder::new(gz);
+    let mut a = TarBuilder(Builder::new(gz));
     a.follow_symlinks(follow_symlinks);
 
     // NOTE: Since it is not possible to handle error gracefully, we will
@@ -143,7 +176,7 @@ async fn archive(
 
     a.finish().await?;
     // this is required to emit gzip CRC trailer
-    a.into_inner().await?.shutdown().await?;
+    a.get_mut().shutdown().await?;
 
     Ok(())
 }
@@ -417,6 +450,67 @@ mod tests {
         fn prop_rfc5987_attr_char_inputs_roundtrip(s in "[A-Za-z0-9!#\\$&+\\-\\.\\^_`|~]{0,128}") {
             prop_assert_eq!(rfc5987_encode_filename(&s).clone(), s);
         }
+    }
+
+    /// Starts the archive task of a directory that is larger than the pipe it writes to.
+    fn spawn_large_archive() -> (
+        tempfile::TempDir,
+        tokio::task::JoinHandle<crate::Result>,
+        tokio::io::DuplexStream,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let incompressible: Vec<u8> = (0u32..1 << 18)
+            .flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect();
+        std::fs::write(base.join("file.bin"), incompressible).unwrap();
+
+        let (reader, writer) = tokio::io::duplex(1024);
+        let cb = super::ChannelBuffer { writer };
+        let task = super::archive("dir".into(), base.clone(), base, cb, false, false);
+        (dir, tokio::spawn(task), reader)
+    }
+
+    #[tokio::test]
+    async fn archive_returns_an_error_when_the_client_disconnects() {
+        use tokio::io::AsyncReadExt;
+
+        let (_dir, task, mut reader) = spawn_large_archive();
+        reader.read_exact(&mut [0; 16]).await.unwrap();
+
+        drop(reader);
+
+        let res = task.await.expect("archive task must not panic");
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn archive_task_is_cancelled_without_a_panic() {
+        use tokio::io::AsyncReadExt;
+
+        let (_dir, task, mut reader) = spawn_large_archive();
+        reader.read_exact(&mut [0; 16]).await.unwrap();
+
+        task.abort();
+
+        let err = task.await.unwrap_err();
+        assert!(err.is_cancelled(), "archive task must not panic: {err}");
+    }
+
+    #[tokio::test]
+    async fn archive_returns_an_error_when_an_entry_cannot_be_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        // The source is listed as a directory, which fails for a file
+        let file = base.join("file.txt");
+        std::fs::write(&file, "content").unwrap();
+
+        let (_reader, writer) = tokio::io::duplex(1024);
+        let cb = super::ChannelBuffer { writer };
+        let task = tokio::spawn(super::archive("dir".into(), file, base, cb, false, false));
+
+        let res = task.await.expect("archive task must not panic");
+        assert!(res.is_err());
     }
 
     /// The archive task logs the entries it skips, so it must keep the span of the request.
