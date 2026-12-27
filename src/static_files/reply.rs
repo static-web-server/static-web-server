@@ -139,14 +139,16 @@ fn precompressed_reply(
     Ok(resp)
 }
 
-/// Opens `path` (or the `precompressed` variant when present), wires up
-/// conditional headers, and builds a streaming body for `GET` or an empty body
-/// for `HEAD`.
+/// Answers with `path` (or the `precompressed` variant when present): checks
+/// the conditional headers against `meta`, then opens the file only when the
+/// response has content, and builds a streaming body for `GET` or an empty
+/// body for `HEAD`.
 ///
 /// When `pre_opened` is `Some(file)` and no precompressed variant is being
 /// served, the existing handle is reused instead of re-opening the file. For
 /// `HEAD`, the file is still opened so permission and missing-file errors match
-/// `GET`, then dropped without seeking or streaming.
+/// `GET`, then dropped without seeking or streaming. A `304`, `412` or `416`
+/// never opens the file, so one that can't be opened still gets it.
 ///
 /// When a directory resolved to no index file, `meta` is still the directory's
 /// and `path` its index path: a missing one fails with `404`, an unreadable
@@ -158,30 +160,22 @@ fn file_reply(
     precompressed: Option<(PathBuf, ContentCoding)>,
     pre_opened: Option<File>,
 ) -> Result<Response<Body>, StatusCode> {
-    let conditionals = ConditionalHeaders::new(opts.method, opts.headers);
-    #[cfg(feature = "mem-cache")]
-    let representation = Representation {
-        content_encoding: precompressed
-            .as_ref()
-            .map_or(ContentCoding::IDENTITY, |(_, encoding)| *encoding),
-        compression_static: opts.compression_static,
-    };
-
     // Reuse the pre-opened handle when serving the original file. For
     // precompressed variants the open target differs, so open the variant
     // directly (the caller dropped `pre_opened`).
     let open_path = precompressed
         .as_ref()
         .map_or(path, |(precomp_path, _)| precomp_path.as_path());
-    let file_result = match (&precompressed, pre_opened) {
+    let open = || match (&precompressed, pre_opened) {
         (None, Some(file)) => Ok(file),
-        _ => File::open(open_path),
+        _ => File::open(open_path).map_err(|err| open_error_to_status(err, open_path)),
     };
-    let file = file_result.map_err(|err| open_error_to_status(err, open_path))?;
 
     // Unix opens a directory like a file, such as one named like an index file,
-    // but reading it fails
+    // but reading it fails. Its validators aren't the index file's, so it
+    // answers no conditional request.
     if meta.is_dir() {
+        open()?;
         tracing::debug!(
             "directory can't be served as a file: {:?}",
             open_path.display()
@@ -189,15 +183,20 @@ fn file_reply(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let body = if opts.method.is_head() {
-        drop(file);
-        FileBody::HeadOnly
-    } else {
-        FileBody::Stream(file)
+    let conditionals = ConditionalHeaders::new(opts.method, opts.headers);
+    let body = FileBody {
+        open,
+        head_only: opts.method.is_head(),
     };
 
     #[cfg(feature = "mem-cache")]
     {
+        let representation = Representation {
+            content_encoding: precompressed
+                .as_ref()
+                .map_or(ContentCoding::IDENTITY, |(_, encoding)| *encoding),
+            compression_static: opts.compression_static,
+        };
         response_body(
             body,
             path,

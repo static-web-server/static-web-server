@@ -31,7 +31,8 @@ pub(crate) struct FileMetadata<'a> {
     /// the response pipeline can reuse it instead of issuing another
     /// `open(2)` syscall (the metadata was already obtained from the FD).
     /// `None` for directory responses or when the file has not been opened
-    /// yet (e.g. precompressed-only matches, html-suffix fallback).
+    /// yet (e.g. precompressed-only matches, html-suffix fallback, an index
+    /// file of a revalidation request).
     pub file: Option<File>,
 }
 

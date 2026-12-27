@@ -11,7 +11,8 @@
 
 use headers::{HeaderMap, HeaderValue};
 use hyper::StatusCode;
-use std::fs::Metadata;
+use hyper::header::{IF_MODIFIED_SINCE, IF_NONE_MATCH};
+use std::fs::{File, Metadata};
 use std::path::{Path, PathBuf};
 
 use crate::Result;
@@ -50,7 +51,7 @@ pub(super) fn file_metadata<'a>(
             // The optional pre-opened file for `file_path`. When `Some`, the
             // response pipeline reuses this handle instead of issuing an
             // extra `open(2)` syscall. We only populate it when the index
-            // file is resolved via `try_file_open` below.
+            // file is opened by `try_index_file` below.
             let mut opened_file = None;
             // Whether the resolved `file_path` points to an existing file.
             // For non-directory requests this is always true.
@@ -61,6 +62,7 @@ pub(super) fn file_metadata<'a>(
             // index (see issue #617).
             let mut resolved_exists = !is_dir;
             if is_dir {
+                let revalidates = is_revalidation(headers);
                 if index_files.is_empty() {
                     index_files = DEFAULT_INDEX_FILES;
                 }
@@ -69,14 +71,9 @@ pub(super) fn file_metadata<'a>(
                     tracing::debug!("dir: appending {} to the directory path", index);
                     file_path.push(index);
 
-                    // Try to open the appended index file directly.
-                    // `try_file_open` performs a single `open(2)` + `fstat(2)`
-                    // instead of `stat(2)` followed by `open(2)` later in
-                    // `file_reply`, saving one path-resolving syscall on the
-                    // hot path.
-                    if let Ok((file, meta)) = try_file_open(file_path) {
+                    if let Some((file, meta)) = try_index_file(file_path, revalidates) {
                         metadata = meta;
-                        opened_file = Some(file);
+                        opened_file = file;
                         resolved_exists = true;
                         break;
                     }
@@ -177,4 +174,31 @@ pub(super) fn file_metadata<'a>(
             })
         }
     }
+}
+
+/// Whether the request asks to revalidate a copy the client holds, which
+/// mostly answers `304` without the file being opened.
+fn is_revalidation(headers: &HeaderMap<HeaderValue>) -> bool {
+    headers.contains_key(IF_NONE_MATCH) || headers.contains_key(IF_MODIFIED_SINCE)
+}
+
+/// Tries the index file candidate at `file_path`, returning the open file
+/// when one was opened and its metadata, or `None` when it can't be used.
+///
+/// The file is opened with a single `open(2)` + `fstat(2)` instead of
+/// `stat(2)` here followed by `open(2)` in `file_reply`. When the request
+/// `revalidates`, a `stat(2)` is enough, since a `304` never opens the file.
+/// A directory is still opened then, so it's used where it opens: on Unix,
+/// not on Windows.
+fn try_index_file(file_path: &Path, revalidates: bool) -> Option<(Option<File>, Metadata)> {
+    if revalidates {
+        match try_metadata(file_path) {
+            Ok((meta, false)) => return Some((None, meta)),
+            Ok((_, true)) => {}
+            Err(_) => return None,
+        }
+    }
+    try_file_open(file_path)
+        .ok()
+        .map(|(file, meta)| (Some(file), meta))
 }
