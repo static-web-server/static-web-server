@@ -24,6 +24,7 @@ Don't undo these:
 - **Startup pre-computation**: root canonicalized once; glob/regex rules, Aho-Corasick replacers, and the access log format compiled in `settings/`; static `HeaderValue`s via `from_static`
 - **Containment cache**: `canonicalize()` was ~18% of CPU on the static path. A `thread_local!` cache of proven-safe paths with wholesale TTL eviction removes the syscall in steady state (`static_files/security.rs`)
 - **Single open + fstat**: `fs::meta::try_file_open` reads metadata from the descriptor
+- **No open without content**: a `304`, `412` or `416` is decided from the metadata before the file is opened (`response::response_body`); an index file is stat'ed instead of opened when its revalidation answers `304` (`static_files/resolve.rs`)
 - **Cheap checks first**: method check and pre-processing return early; symlink walking runs only with `--follow-symlinks` off
 - **Zero-alloc header lookups**: `control_headers` lowercases the extension into a 16-byte stack buffer and `binary_search`es sorted arrays
 - **Streaming**: `fs::stream::FileStream` reads 64 KiB chunks (128 KiB on filesystems with blocks that large, 16 KiB on 32-bit musl, `optimal_buf_size()`) straight into the `Bytes` it yields, with no zero-fill and no intermediate copy. After a slow read the next chunks are read on the blocking thread pool; only small generated bodies are buffered

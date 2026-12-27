@@ -19,7 +19,9 @@ use crate::Result;
 use crate::compression_static;
 use crate::fs::meta::{FileMetadata, try_file_open, try_metadata, try_metadata_with_html_suffix};
 
-use super::opts::DEFAULT_INDEX_FILES;
+use crate::response::is_answered_without_content;
+
+use super::opts::{DEFAULT_INDEX_FILES, HandleOpts};
 
 /// Resolves the file to serve for a sanitized request path.
 ///
@@ -34,12 +36,13 @@ use super::opts::DEFAULT_INDEX_FILES;
 /// resolves as a directory with none.
 pub(super) fn file_metadata<'a>(
     mut file_path: &'a mut PathBuf,
-    base_path: &Path,
-    headers: &'a HeaderMap<HeaderValue>,
-    compression_static: bool,
-    mut index_files: &'a [&'a str],
+    opts: &HandleOpts<'a>,
     names_dir: bool,
 ) -> Result<FileMetadata<'a>, StatusCode> {
+    let (base_path, headers) = (opts.base_path, opts.headers);
+    let compression_static = opts.compression_static;
+    let mut index_files = opts.index_files;
+
     tracing::trace!("getting metadata for file {}", file_path.display());
 
     match try_metadata(file_path) {
@@ -62,7 +65,6 @@ pub(super) fn file_metadata<'a>(
             // index (see issue #617).
             let mut resolved_exists = !is_dir;
             if is_dir {
-                let revalidates = is_revalidation(headers);
                 if index_files.is_empty() {
                     index_files = DEFAULT_INDEX_FILES;
                 }
@@ -71,7 +73,7 @@ pub(super) fn file_metadata<'a>(
                     tracing::debug!("dir: appending {} to the directory path", index);
                     file_path.push(index);
 
-                    if let Some((file, meta)) = try_index_file(file_path, revalidates) {
+                    if let Some((file, meta)) = try_index_file(file_path, opts) {
                         metadata = meta;
                         opened_file = file;
                         resolved_exists = true;
@@ -186,15 +188,19 @@ fn is_revalidation(headers: &HeaderMap<HeaderValue>) -> bool {
 /// when one was opened and its metadata, or `None` when it can't be used.
 ///
 /// The file is opened with a single `open(2)` + `fstat(2)` instead of
-/// `stat(2)` here followed by `open(2)` in `file_reply`. When the request
-/// `revalidates`, a `stat(2)` is enough, since a `304` never opens the file.
-/// A directory is still opened then, so it's used where it opens: on Unix,
-/// not on Windows.
-fn try_index_file(file_path: &Path, revalidates: bool) -> Option<(Option<File>, Metadata)> {
-    if revalidates {
+/// `stat(2)` here followed by `open(2)` in `file_reply`. Only a revalidation
+/// that the candidate answers without content skips the open: any other
+/// request opens it, so that one that can't be opened gives way to the next
+/// candidate whether or not the request revalidates.
+fn try_index_file(file_path: &Path, opts: &HandleOpts<'_>) -> Option<(Option<File>, Metadata)> {
+    if is_revalidation(opts.headers) {
         match try_metadata(file_path) {
-            Ok((meta, false)) => return Some((None, meta)),
-            Ok((_, true)) => {}
+            Ok((meta, false))
+                if is_answered_without_content(opts.method, opts.headers, &meta, opts.etag) =>
+            {
+                return Some((None, meta));
+            }
+            Ok(_) => {}
             Err(_) => return None,
         }
     }

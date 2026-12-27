@@ -6,9 +6,9 @@
 //! Module to transition files into HTTP responses.
 //!
 
-use headers::{ContentRange, HeaderMapExt, LastModified};
+use headers::{ContentRange, ETag, HeaderMap, HeaderMapExt, LastModified};
 use hyper::header::{ACCEPT_RANGES, CONTENT_TYPE, ETAG, HeaderName, HeaderValue};
-use hyper::{Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
@@ -108,22 +108,7 @@ pub(crate) fn response_body(
     #[cfg(feature = "mem-cache")] representation: Representation,
 ) -> Result<Response<Body>, StatusCode> {
     let mut len = meta.len();
-    // If the file's modified time is the UNIX epoch, then it's likely not valid and should
-    // not be included in the Last-Modified header to avoid cache revalidation issues.
-    let modified = meta
-        .modified()
-        .ok()
-        .filter(|&t| t != std::time::UNIX_EPOCH)
-        .map(LastModified::from);
-
-    // Build a weak ETag from `(mtime, size)` once per response. The same
-    // header value is used for the body response, the cache entry (when
-    // applicable) and the 304 / If-Range short-circuit paths.
-    let etag = if etag_enabled {
-        crate::etag::build_from_meta(meta)
-    } else {
-        None
-    };
+    let (modified, etag) = file_validators(meta, etag_enabled);
     let (etag_typed, etag_value) = match etag.as_ref() {
         Some((t, v)) => (Some(t), Some(v)),
         None => (None, None),
@@ -229,6 +214,45 @@ pub(crate) fn response_body(
     }
 
     Ok(resp)
+}
+
+/// Whether the conditional headers answer a request for the file with `meta`
+/// without content (`304` or `412`), so that the file is never opened.
+pub(crate) fn is_answered_without_content(
+    method: &Method,
+    headers: &HeaderMap<HeaderValue>,
+    meta: &Metadata,
+    etag_enabled: bool,
+) -> bool {
+    let (last_modified, etag) = file_validators(meta, etag_enabled);
+    let validators = Validators {
+        last_modified,
+        etag: etag.as_ref().map(|(etag, _)| etag),
+        etag_value: etag.as_ref().map(|(_, value)| value),
+    };
+    let conditionals = ConditionalHeaders::new(method, headers);
+    matches!(conditionals.check(validators), ConditionalBody::NoBody(_))
+}
+
+/// Returns the `Last-Modified` and the weak `ETag` (built from `(mtime, size)`
+/// when enabled) that a file is revalidated against.
+fn file_validators(
+    meta: &Metadata,
+    etag_enabled: bool,
+) -> (Option<LastModified>, Option<(ETag, HeaderValue)>) {
+    // If the file's modified time is the UNIX epoch, then it's likely not valid and should
+    // not be included in the Last-Modified header to avoid cache revalidation issues.
+    let modified = meta
+        .modified()
+        .ok()
+        .filter(|&t| t != std::time::UNIX_EPOCH)
+        .map(LastModified::from);
+    let etag = if etag_enabled {
+        crate::etag::build_from_meta(meta)
+    } else {
+        None
+    };
+    (modified, etag)
 }
 
 #[cfg(feature = "mem-cache")]

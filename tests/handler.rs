@@ -688,6 +688,60 @@ pub mod tests {
         restore();
     }
 
+    /// An index file that can't be opened is skipped for the next one, and a
+    /// revalidation of that next one must not answer for the skipped file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn revalidation_skips_unreadable_index_file_like_first_request() {
+        use http_body_util::BodyExt;
+        use static_web_server::settings::cli::General;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let unreadable = root.join("docs/index.html");
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(&unreadable, b"unreadable").unwrap();
+        std::fs::write(root.join("docs/index.htm"), b"fallback").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Skip when running as root (or under capabilities where mode 000 stays readable).
+        if std::fs::File::open(&unreadable).is_ok() {
+            return;
+        }
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            root,
+            etag: true,
+            index_files: "index.html,index.htm".to_owned(),
+            ..opts.general
+        };
+        let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        let mut req = Request::new(());
+        *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+        let resp = handler.handle(&mut req, None).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let etag = resp.headers().get("etag").unwrap().clone();
+        let last_modified = resp.headers().get("last-modified").unwrap().clone();
+
+        for (name, value, status) in [
+            ("if-none-match", etag, 304),
+            ("if-modified-since", last_modified, 304),
+            ("if-none-match", HeaderValue::from_static("\"stale\""), 200),
+        ] {
+            let mut req = Request::new(());
+            *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+            req.headers_mut().insert(name, value);
+            let resp = handler.handle(&mut req, None).await.unwrap();
+            assert_eq!(resp.status(), status, "{name}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let content: &[u8] = if status == 200 { b"fallback" } else { b"" };
+            assert_eq!(body, content, "{name}");
+        }
+    }
+
     /// Unix opens a directory like a file, so one named like an index file must not be served.
     #[cfg(unix)]
     #[tokio::test]
