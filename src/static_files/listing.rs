@@ -55,6 +55,7 @@ pub(super) fn try_listing(
         accept: opts.headers.typed_get::<Accept>().as_ref(),
         include_hidden: opts.include_hidden,
         follow_symlinks: opts.follow_symlinks,
+        rules: opts.dir_listing_rules.as_ref(),
         #[cfg(feature = "directory-listing-download")]
         dir_listing_download: opts.dir_listing_download,
     })?;
@@ -97,7 +98,7 @@ fn try_archive_download(
             base_path: opts.base_path,
             follow_symlinks: opts.follow_symlinks,
             include_hidden: opts.include_hidden,
-            rules: opts.dir_listing_download_rules.as_ref(),
+            rules: opts.dir_listing_rules.as_ref(),
         },
     );
     Ok(Some(resp))

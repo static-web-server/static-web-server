@@ -62,10 +62,11 @@ pub struct HandleOpts<'a> {
     #[cfg_attr(docsrs, doc(cfg(feature = "directory-listing-download")))]
     pub dir_listing_download: &'a [DirDownloadFmt],
     /// Redirect and rewrite rules with the request they are matched for, `None` when
-    /// no rule is configured. A directory download leaves out the entries they match.
-    #[cfg(feature = "directory-listing-download")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "directory-listing-download")))]
-    pub dir_listing_download_rules: Option<RequestRules<'a>>,
+    /// no rule is configured. A directory listing and a directory download leave out
+    /// the entries they match.
+    #[cfg(feature = "directory-listing")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "directory-listing")))]
+    pub dir_listing_rules: Option<RequestRules<'a>>,
     /// Redirect trailing slash feature.
     pub redirect_trailing_slash: bool,
     /// Compression static feature.
@@ -117,8 +118,8 @@ pub struct RewrittenFrom<'a> {
 
 /// Redirect and rewrite rules, with the URI and `Host` of the request they are matched
 /// for.
-#[cfg(feature = "directory-listing-download")]
-#[cfg_attr(docsrs, doc(cfg(feature = "directory-listing-download")))]
+#[cfg(feature = "directory-listing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "directory-listing")))]
 pub struct RequestRules<'a> {
     /// Request URI. Its authority, if any, is the request host.
     pub uri: &'a Uri,

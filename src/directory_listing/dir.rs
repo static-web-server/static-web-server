@@ -13,8 +13,10 @@ use std::path::Path;
 use crate::body::Body;
 use crate::directory_listing::autoindex::{html_auto_index, json_auto_index};
 use crate::directory_listing::file::{FileEntry, FileType, local_mtime};
+use crate::directory_listing::rules::EntryRules;
 use crate::exts::headers::Accept;
 use crate::exts::http::append_vary_accept;
+use crate::static_files::RequestRules;
 use crate::{Context, Result};
 
 #[cfg(feature = "directory-listing-download")]
@@ -57,6 +59,9 @@ pub struct DirListOpts<'a> {
     pub include_hidden: bool,
     /// Prevent following symlinks for files and directories.
     pub follow_symlinks: bool,
+    /// Redirect and rewrite rules with the request they are matched for. Entries whose
+    /// own URL matches one are left out.
+    pub(crate) rules: Option<&'a RequestRules<'a>>,
 }
 
 /// Defines read directory entries.
@@ -71,6 +76,7 @@ pub(crate) struct DirEntryOpts<'a> {
     pub(crate) accept: Option<&'a Accept>,
     pub(crate) include_hidden: bool,
     pub(crate) follow_symlinks: bool,
+    pub(crate) rules: Option<EntryRules>,
     #[cfg(feature = "directory-listing-download")]
     pub(crate) download: &'a [DirDownloadFmt],
 }
@@ -109,10 +115,8 @@ pub(crate) fn read_dir_entries(mut opt: DirEntryOpts<'_>) -> Result<Response<Bod
         }
 
         let (r#type, size) = if meta.is_dir() {
-            dirs_count += 1;
             (FileType::Directory, None)
         } else if meta.is_file() {
-            files_count += 1;
             (FileType::File, Some(meta.len()))
         } else if opt.follow_symlinks && meta.file_type().is_symlink() {
             // NOTE: we resolve the symlink path below to just know if is a directory or not.
@@ -153,15 +157,27 @@ pub(crate) fn read_dir_entries(mut opt: DirEntryOpts<'_>) -> Result<Response<Bod
                 }
             };
             if symlink_meta.is_dir() {
-                dirs_count += 1;
                 (FileType::Directory, None)
             } else {
-                files_count += 1;
                 (FileType::File, Some(symlink_meta.len()))
             }
         } else {
             continue;
         };
+
+        let is_dir = r#type == FileType::Directory;
+        let is_left_out = opt
+            .rules
+            .as_ref()
+            .is_some_and(|rules| rules.is_match(&dir_entry.path(), is_dir));
+        if is_left_out {
+            continue;
+        }
+        if is_dir {
+            dirs_count += 1;
+        } else {
+            files_count += 1;
+        }
 
         let name_encoded = percent_encode(name.as_encoded_bytes(), PERCENT_ENCODE_SET).to_string();
 
@@ -183,7 +199,7 @@ pub(crate) fn read_dir_entries(mut opt: DirEntryOpts<'_>) -> Result<Response<Bod
             name_encoded
         };
 
-        if r#type == FileType::Directory {
+        if is_dir {
             uri.push('/');
         }
 

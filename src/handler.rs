@@ -44,7 +44,7 @@ use crate::{
     text_charset, virtual_hosts,
 };
 
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 use crate::url_rules;
 
 pub use crate::handler_opts::RequestHandlerOpts;
@@ -219,8 +219,8 @@ impl RequestHandler {
                     dir_listing_format,
                     #[cfg(feature = "directory-listing-download")]
                     dir_listing_download,
-                    #[cfg(feature = "directory-listing-download")]
-                    dir_listing_download_rules: url_rules::request_rules(&self.opts, req),
+                    #[cfg(feature = "directory-listing")]
+                    dir_listing_rules: url_rules::request_rules(&self.opts, req),
                     redirect_trailing_slash,
                     compression_static,
                     etag,

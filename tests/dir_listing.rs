@@ -9,9 +9,15 @@ mod tests {
     use headers::HeaderMap;
     use http::{Method, StatusCode};
     use http_body_util::BodyExt;
+    use hyper::Request;
     use serde::{Deserialize, Serialize};
+    use std::net::SocketAddr;
     use std::path::{Path, PathBuf};
 
+    use static_web_server::settings::cli::General;
+    use static_web_server::testing::fixtures::{
+        REMOTE_ADDR, fixture_req_handler, fixture_req_handler_opts, fixture_settings,
+    };
     use static_web_server::{
         directory_listing::DirListFmt,
         static_files::{self, HandleOpts},
@@ -61,8 +67,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -102,8 +107,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -156,8 +160,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -210,8 +213,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -251,8 +253,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -316,8 +317,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -399,8 +399,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -455,8 +454,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -510,7 +508,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -564,7 +562,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[],
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -642,8 +640,7 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
-            #[cfg(feature = "directory-listing-download")]
-            dir_listing_download_rules: None,
+            dir_listing_rules: None,
         })
         .await
         .expect("handle should succeed for GET on a readable directory");
@@ -696,8 +693,7 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
-            #[cfg(feature = "directory-listing-download")]
-            dir_listing_download_rules: None,
+            dir_listing_rules: None,
         })
         .await
         .expect("handle should succeed for GET on a readable directory");
@@ -732,8 +728,7 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
-            #[cfg(feature = "directory-listing-download")]
-            dir_listing_download_rules: None,
+            dir_listing_rules: None,
         })
         .await
         .expect("handle should succeed for GET on a readable directory");
@@ -773,8 +768,7 @@ mod tests {
                 index_files: &[],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             .expect("handle should succeed for GET on a readable directory");
@@ -814,8 +808,7 @@ mod tests {
                 index_files: &["index.html", "index.htm"],
                 #[cfg(feature = "directory-listing-download")]
                 dir_listing_download: &[],
-                #[cfg(feature = "directory-listing-download")]
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             .expect("a root without an index file must be listed");
@@ -858,8 +851,7 @@ mod tests {
             index_files: &[],
             #[cfg(feature = "directory-listing-download")]
             dir_listing_download: &[],
-            #[cfg(feature = "directory-listing-download")]
-            dir_listing_download_rules: None,
+            dir_listing_rules: None,
         })
         .await
         .expect("a directory without an index file must be listed");
@@ -904,5 +896,135 @@ mod tests {
             let body = list_with_mtime(&DirListFmt::Html, mtime_secs).await;
             assert!(body.contains(&format!("<td>{local}</td>")), "{body}");
         }
+    }
+
+    /// Root with one file per rule of `toml/dir_listing_download_rules.toml`.
+    fn create_rules_fixture() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let webroot = tmp.path().join("www");
+        for file in [
+            "public.txt",
+            "not-available.html",
+            "admin/report.txt",
+            "admin/sub/deep.txt",
+            "internal/notes.txt",
+            "docs/guide.txt",
+            "docs/draft.txt",
+            "staff/rota.txt",
+        ] {
+            let path = webroot.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("create dir");
+            std::fs::write(path, file).expect("write file");
+        }
+        (tmp, webroot)
+    }
+
+    /// Requests the listing of `uri` through the whole pipeline, with the rules of
+    /// `toml/dir_listing_download_rules.toml` when `with_rules` is set, and returns its
+    /// body.
+    async fn list_through_handler(
+        webroot: &Path,
+        uri: &str,
+        format: DirListFmt,
+        with_rules: bool,
+        redirect_trailing_slash: bool,
+    ) -> String {
+        let opts = fixture_settings("toml/dir_listing_download_rules.toml");
+        let general = General {
+            root: webroot.to_path_buf(),
+            directory_listing: true,
+            directory_listing_format: format,
+            redirect_trailing_slash,
+            ..opts.general
+        };
+        let advanced = opts.advanced.filter(|_| with_rules);
+        let req_handler = fixture_req_handler(fixture_req_handler_opts(general, advanced));
+        let remote_addr = Some(REMOTE_ADDR.parse::<SocketAddr>().unwrap());
+
+        let mut req = Request::new(());
+        *req.uri_mut() = uri.parse().unwrap();
+        let res = req_handler.handle(&mut req, remote_addr).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    /// Returns the sorted entry names of the JSON listing of `uri`.
+    async fn list_names(
+        webroot: &Path,
+        uri: &str,
+        with_rules: bool,
+        redirect_trailing_slash: bool,
+    ) -> Vec<String> {
+        let format = DirListFmt::Json;
+        let body =
+            list_through_handler(webroot, uri, format, with_rules, redirect_trailing_slash).await;
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        let mut names: Vec<String> = entries
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn dir_listing_without_rules_names_every_entry() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let names = list_names(&webroot, "http://localhost/", false, true).await;
+
+        let expected = [
+            "admin",
+            "docs",
+            "internal",
+            "not-available.html",
+            "public.txt",
+            "staff",
+        ];
+        assert_eq!(names, expected);
+    }
+
+    /// An entry is listed when a request for its own URL is served the entry, which a
+    /// redirect or rewrite rule for that URL prevents.
+    #[tokio::test]
+    async fn dir_listing_leaves_out_entries_matching_a_rule() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        // The rule for `/staff/**` is for another host
+        let names = list_names(&webroot, "http://localhost/", true, true).await;
+        assert_eq!(names, ["not-available.html", "public.txt", "staff"]);
+
+        let format = DirListFmt::Html;
+        let body = list_through_handler(&webroot, "http://localhost/", format, true, true).await;
+        assert!(body.contains("public.txt"), "{body}");
+        for left_out in ["admin", "docs", "internal"] {
+            assert!(!body.contains(left_out), "{left_out} must be left out");
+        }
+        assert!(body.contains("directories: 1, files: 2"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn dir_listing_applies_the_rules_of_the_request_host() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let names = list_names(&webroot, "http://intranet.example/", true, true).await;
+
+        assert_eq!(names, ["not-available.html", "public.txt"]);
+    }
+
+    /// With `redirect-trailing-slash` off, `/docs` and `/admin` match no rule for
+    /// `/docs/` and `/admin/**` and are served as directories, whose entries the rules
+    /// still cover.
+    #[tokio::test]
+    async fn dir_listing_of_dir_without_trailing_slash_leaves_out_its_ruled_entries() {
+        let (_tmp, webroot) = create_rules_fixture();
+
+        let names = list_names(&webroot, "http://localhost/docs", true, false).await;
+        assert_eq!(names, ["guide.txt"]);
+
+        let names = list_names(&webroot, "http://localhost/admin", true, false).await;
+        assert_eq!(names, [""; 0]);
     }
 }

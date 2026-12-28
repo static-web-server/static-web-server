@@ -25,11 +25,10 @@ use tracing::Instrument;
 
 use crate::Result;
 use crate::body::Body;
+use crate::directory_listing::rules::EntryRules;
 use crate::exts::http::MethodExt;
-use crate::fs::path::entry_rule_path;
 use crate::handler_opts::RequestHandlerOpts;
 use crate::static_files::RequestRules;
-use crate::url_rules::RuleSources;
 
 /// query parameter key to download directory as tar.gz
 pub const DOWNLOAD_PARAM_KEY: &str = "download";
@@ -49,25 +48,6 @@ pub struct DirDownloadOpts<'a> {
     /// Redirect and rewrite rules with the request they are matched for. Entries whose
     /// own URL matches one are left out.
     pub rules: Option<&'a RequestRules<'a>>,
-}
-
-/// The redirect and rewrite rules an archive entry is checked against.
-struct EntryRules {
-    /// Sources of the rules that apply to the request host.
-    sources: RuleSources,
-    /// Root directory, as the paths of the entries start with it.
-    root: PathBuf,
-}
-
-impl EntryRules {
-    /// Returns whether a request for the URL of the entry at `src` would meet a rule
-    /// instead of being served the entry. So does an entry that is not below the root.
-    fn is_match(&self, src: &Path, is_dir: bool) -> bool {
-        let Ok(path) = src.strip_prefix(&self.root) else {
-            return true;
-        };
-        self.sources.is_match(&entry_rule_path(path, is_dir))
-    }
 }
 
 /// Initializes directory listing download
@@ -267,10 +247,8 @@ where
         ChannelBuffer { writer: write_half },
         opts.follow_symlinks,
         !opts.include_hidden,
-        opts.rules.map(|rules| EntryRules {
-            sources: RuleSources::new(rules),
-            root: opts.base_path.to_path_buf(),
-        }),
+        opts.rules
+            .map(|rules| EntryRules::new(rules, opts.base_path)),
     );
     tokio::task::spawn(task.in_current_span());
     *resp.body_mut() = body;
