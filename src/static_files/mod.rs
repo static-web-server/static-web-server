@@ -31,7 +31,7 @@ mod security;
 #[cfg(feature = "directory-listing")]
 mod listing;
 
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 pub use opts::RequestRules;
 pub use opts::{HandleOpts, RewrittenFrom, StaticFileResponse};
 

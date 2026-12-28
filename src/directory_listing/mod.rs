@@ -9,6 +9,7 @@
 mod autoindex;
 mod dir;
 mod file;
+mod rules;
 mod sort;
 mod style;
 

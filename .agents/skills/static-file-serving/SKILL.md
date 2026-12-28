@@ -81,6 +81,7 @@ Entries are keyed by `(path, ContentCoding)`, so a pre-compressed variant is cac
 - `--directory-listing-format html|json|auto`; `auto` picks via `Accept` and adds `Vary: Accept`
 - `--directory-listing-order 0..5` (name/modified/size, asc/desc); `6` (default) unsorted; `?sort=N` per request
 - `--directory-listing-download targz` adds a tar.gz link (`directory-listing-download` feature); archives exclude symlinks pointing outside the root
+- With redirect or rewrite rules, a listing and an archive leave out each entry whose own URL matches a rule for the request host: a request for that URL is not served the entry
 
 ## Fallback and Error Pages
 

@@ -15,6 +15,7 @@ use std::io;
 use crate::Result;
 use crate::body::Body;
 use crate::directory_listing::dir::{DirEntryOpts, DirListOpts, read_dir_entries};
+use crate::directory_listing::rules::EntryRules;
 use crate::exts::http::MethodExt;
 
 /// Provides directory listing support for the current request.
@@ -42,6 +43,9 @@ pub(crate) fn auto_index(opts: DirListOpts<'_>) -> Result<Response<Body>, Status
                 accept: opts.accept,
                 include_hidden: opts.include_hidden,
                 follow_symlinks: opts.follow_symlinks,
+                rules: opts
+                    .rules
+                    .map(|rules| EntryRules::new(rules, opts.root_path)),
                 #[cfg(feature = "directory-listing-download")]
                 download: opts.dir_listing_download,
             };

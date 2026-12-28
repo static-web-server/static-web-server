@@ -19,8 +19,9 @@
 //! `redirect-trailing-slash` off, a directory without its trailing slash (`/dir` does not
 //! match `/dir/**`).
 //!
-//! A directory download archives many files for one request, so each entry is matched by
-//! the URL of its own path and left out when a rule applies to it.
+//! A directory listing names many files for one request and a directory download archives
+//! them, so each entry is matched by the URL of its own path and left out when a rule
+//! applies to it.
 //!
 //! Letter case is folded for ASCII only, and only on macOS and Windows, whose default file
 //! systems ignore it. Unicode normalization and non-ASCII case are not folded, and a
@@ -47,9 +48,9 @@ use crate::body::Body;
 use crate::fs::path::rule_path;
 use crate::{Error, Result, error_page, handler_opts::RequestHandlerOpts};
 
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 use crate::static_files::RequestRules;
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 use hyper::header::HOST;
 
 pub use destination::{build_placeholder_replacer, replace_placeholders};
@@ -183,7 +184,7 @@ pub(crate) fn find_for<'a, R: AsRef<UrlRule>>(
 
 /// Returns the redirect and rewrite rules with the URI and `Host` of `req`, `None` when
 /// no rule is configured.
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 pub(crate) fn request_rules<'a, T>(
     opts: &'a RequestHandlerOpts,
     req: &'a Request<T>,
@@ -204,10 +205,10 @@ pub(crate) fn request_rules<'a, T>(
 
 /// Sources of the redirect and rewrite rules that apply to requests addressed to one
 /// host. Owned, so a task can match paths against them after the request is gone.
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 pub(crate) struct RuleSources(Vec<Regex>);
 
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 impl RuleSources {
     /// Collects the sources of the rules that apply to the host of the request of
     /// `rules`.
@@ -392,7 +393,7 @@ mod tests {
         assert!(UrlRule::new(None, "/a", "/b c").is_err());
     }
 
-    #[cfg(feature = "directory-listing-download")]
+    #[cfg(feature = "directory-listing")]
     mod rule_sources {
         use super::super::{MAX_URI_LEN_FOR_REGEX, RuleSources, UrlRule};
         use crate::settings::{Redirects, Rewrites};

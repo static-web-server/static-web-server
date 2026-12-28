@@ -214,7 +214,7 @@ mod tests {
             follow_symlinks,
             index_files: &[],
             dir_listing_download: &[DirDownloadFmt::Targz],
-            dir_listing_download_rules: None,
+            dir_listing_rules: None,
         })
         .await
         .expect("download handle");
@@ -274,7 +274,7 @@ mod tests {
                 follow_symlinks,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -363,7 +363,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -430,7 +430,7 @@ mod tests {
                 follow_symlinks,
                 index_files: &[],
                 dir_listing_download: &[DirDownloadFmt::Targz],
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -509,7 +509,7 @@ mod tests {
                 follow_symlinks: true,
                 index_files: &[],
                 dir_listing_download: &[],
-                dir_listing_download_rules: None,
+                dir_listing_rules: None,
             })
             .await
             {
@@ -661,7 +661,7 @@ mod tests {
             follow_symlinks: false,
             index_files: &[],
             dir_listing_download: &[DirDownloadFmt::Targz],
-            dir_listing_download_rules: None,
+            dir_listing_rules: None,
         })
         .await
         .expect("download handle");

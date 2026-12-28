@@ -54,7 +54,7 @@ async fn serve(base_path: &PathBuf, uri_path: &str, headers: &HeaderMap) -> Stat
         dir_listing_order: 6,
         dir_listing_format: &DirListFmt::Html,
         dir_listing_download: &[],
-        dir_listing_download_rules: None,
+        dir_listing_rules: None,
         redirect_trailing_slash: true,
         compression_static: false,
         etag: true,

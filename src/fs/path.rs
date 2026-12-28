@@ -346,7 +346,7 @@ pub(crate) fn rule_path(uri_path: &str) -> Cow<'_, str> {
 
 /// Returns the [`rule_path`] of the URL that serves the file or directory at `path`,
 /// which is relative to the root. A directory gets a trailing `/`.
-#[cfg(feature = "directory-listing-download")]
+#[cfg(feature = "directory-listing")]
 #[must_use]
 pub(crate) fn entry_rule_path(path: &Path, is_dir: bool) -> String {
     let mut rule_path = String::with_capacity(path.as_os_str().len() + 2);
@@ -926,7 +926,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "directory-listing-download")]
+    #[cfg(feature = "directory-listing")]
     #[test]
     fn entry_rule_path_is_the_rule_path_of_the_entry_url() {
         for (path, is_dir, expected) in [
