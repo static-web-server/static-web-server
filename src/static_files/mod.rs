@@ -88,14 +88,7 @@ pub async fn handle(opts: &HandleOpts<'_>) -> Result<StaticFileResponse, StatusC
         is_dir,
         precompressed_variant,
         file,
-    } = resolve::file_metadata(
-        &mut file_path,
-        opts.base_path,
-        opts.headers,
-        opts.compression_static,
-        opts.index_files,
-        names_dir,
-    )?;
+    } = resolve::file_metadata(&mut file_path, opts, names_dir)?;
 
     // A directory request is served from its index file (or `.html` sibling)
     // when one was resolved, so that file is checked. Only a directory

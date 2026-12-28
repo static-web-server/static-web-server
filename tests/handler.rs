@@ -594,6 +594,154 @@ pub mod tests {
         restore();
     }
 
+    /// A `304`, `412` or `416` is decided from the metadata, so a file that
+    /// can't be opened still gets it: the file is never opened.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn response_without_content_does_not_open_file() {
+        use static_web_server::settings::cli::General;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let secret = root.join("secret.txt");
+        let compressed_br = root.join("item.txt.br");
+        let index = root.join("docs/index.html");
+
+        std::fs::write(&secret, b"top secret").unwrap();
+        std::fs::write(root.join("item.txt"), b"plain").unwrap();
+        std::fs::write(&compressed_br, b"compressed").unwrap();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(&index, b"index").unwrap();
+        let unreadable = [&secret, &compressed_br, &index];
+        let mtime = UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+        for path in unreadable {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(mtime).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let restore = || {
+            for path in unreadable {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+            }
+        };
+
+        // Skip when running as root (or under capabilities where mode 000 stays readable).
+        if std::fs::File::open(&secret).is_ok() {
+            restore();
+            return;
+        }
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            root,
+            compression_static: true,
+            etag: true,
+            ..opts.general
+        };
+        let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        let revalidations = [
+            ("if-none-match", "*", 304),
+            ("if-modified-since", "Fri, 01 Jan 2021 00:00:00 GMT", 304),
+        ];
+        let preconditions = [
+            ("if-match", "\"other\"", 412),
+            ("if-unmodified-since", "Sun, 01 Dec 2019 00:00:00 GMT", 412),
+        ];
+        let range = [("range", "bytes=100-200", 416)];
+        let cases = [
+            ("http://localhost/secret.txt", None, &revalidations[..]),
+            ("http://localhost/secret.txt", None, &preconditions[..]),
+            ("http://localhost/secret.txt", None, &range[..]),
+            ("http://localhost/item.txt", Some("br"), &revalidations[..]),
+            ("http://localhost/item.txt", Some("br"), &preconditions[..]),
+            ("http://localhost/item.txt", Some("br"), &range[..]),
+            ("http://localhost/docs/", None, &revalidations[..]),
+        ];
+
+        for (uri, accept_encoding, headers) in cases {
+            for &(name, value, status) in headers {
+                for method in [Method::GET, Method::HEAD] {
+                    // `HEAD` ignores `Range`, so it opens the file
+                    let status = if name == "range" && method.is_head() {
+                        403
+                    } else {
+                        status
+                    };
+                    let mut req = Request::new(());
+                    *req.method_mut() = method.clone();
+                    *req.uri_mut() = uri.parse().unwrap();
+                    req.headers_mut()
+                        .insert(name, HeaderValue::from_static(value));
+                    if let Some(ae) = accept_encoding {
+                        req.headers_mut()
+                            .insert("accept-encoding", HeaderValue::from_static(ae));
+                    }
+                    let resp = handler.handle(&mut req, None).await.unwrap();
+                    assert_eq!(resp.status(), status, "{method} {uri} {name}");
+                }
+            }
+        }
+
+        restore();
+    }
+
+    /// An index file that can't be opened is skipped for the next one, and a
+    /// revalidation of that next one must not answer for the skipped file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn revalidation_skips_unreadable_index_file_like_first_request() {
+        use http_body_util::BodyExt;
+        use static_web_server::settings::cli::General;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let unreadable = root.join("docs/index.html");
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(&unreadable, b"unreadable").unwrap();
+        std::fs::write(root.join("docs/index.htm"), b"fallback").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Skip when running as root (or under capabilities where mode 000 stays readable).
+        if std::fs::File::open(&unreadable).is_ok() {
+            return;
+        }
+
+        let opts = fixture_settings("toml/handler_fixtures.toml");
+        let general = General {
+            root,
+            etag: true,
+            index_files: "index.html,index.htm".to_owned(),
+            ..opts.general
+        };
+        let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
+
+        let mut req = Request::new(());
+        *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+        let resp = handler.handle(&mut req, None).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let etag = resp.headers().get("etag").unwrap().clone();
+        let last_modified = resp.headers().get("last-modified").unwrap().clone();
+
+        for (name, value, status) in [
+            ("if-none-match", etag, 304),
+            ("if-modified-since", last_modified, 304),
+            ("if-none-match", HeaderValue::from_static("\"stale\""), 200),
+        ] {
+            let mut req = Request::new(());
+            *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+            req.headers_mut().insert(name, value);
+            let resp = handler.handle(&mut req, None).await.unwrap();
+            assert_eq!(resp.status(), status, "{name}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let content: &[u8] = if status == 200 { b"fallback" } else { b"" };
+            assert_eq!(body, content, "{name}");
+        }
+    }
+
     /// Unix opens a directory like a file, so one named like an index file must not be served.
     #[cfg(unix)]
     #[tokio::test]
@@ -615,12 +763,28 @@ pub mod tests {
             };
             let handler = fixture_req_handler(fixture_req_handler_opts(general, opts.advanced));
 
-            for method in [Method::GET, Method::HEAD] {
+            // A directory has no validators of an index file, so a conditional request gets the same `404`
+            let conditionals = [
+                None,
+                Some(("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT")),
+            ];
+            for (method, conditional) in [Method::GET, Method::HEAD]
+                .into_iter()
+                .flat_map(|method| conditionals.map(|conditional| (method.clone(), conditional)))
+            {
                 let mut req = Request::new(());
                 *req.method_mut() = method.clone();
                 *req.uri_mut() = "http://localhost/docs/".parse().unwrap();
+                if let Some((name, value)) = conditional {
+                    req.headers_mut()
+                        .insert(name, HeaderValue::from_static(value));
+                }
                 let resp = handler.handle(&mut req, None).await.unwrap();
-                assert_eq!(resp.status(), 404, "{method} dir_listing={dir_listing}");
+                assert_eq!(
+                    resp.status(),
+                    404,
+                    "{method} dir_listing={dir_listing} {conditional:?}"
+                );
                 let body = resp.into_body().collect().await.unwrap().to_bytes();
                 assert_eq!(body.is_empty(), method.is_head(), "{method} body");
             }

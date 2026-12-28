@@ -11,14 +11,17 @@
 
 use headers::{HeaderMap, HeaderValue};
 use hyper::StatusCode;
-use std::fs::Metadata;
+use hyper::header::{IF_MODIFIED_SINCE, IF_NONE_MATCH};
+use std::fs::{File, Metadata};
 use std::path::{Path, PathBuf};
 
 use crate::Result;
 use crate::compression_static;
 use crate::fs::meta::{FileMetadata, try_file_open, try_metadata, try_metadata_with_html_suffix};
 
-use super::opts::DEFAULT_INDEX_FILES;
+use crate::response::is_answered_without_content;
+
+use super::opts::{DEFAULT_INDEX_FILES, HandleOpts};
 
 /// Resolves the file to serve for a sanitized request path.
 ///
@@ -33,12 +36,13 @@ use super::opts::DEFAULT_INDEX_FILES;
 /// resolves as a directory with none.
 pub(super) fn file_metadata<'a>(
     mut file_path: &'a mut PathBuf,
-    base_path: &Path,
-    headers: &'a HeaderMap<HeaderValue>,
-    compression_static: bool,
-    mut index_files: &'a [&'a str],
+    opts: &HandleOpts<'a>,
     names_dir: bool,
 ) -> Result<FileMetadata<'a>, StatusCode> {
+    let (base_path, headers) = (opts.base_path, opts.headers);
+    let compression_static = opts.compression_static;
+    let mut index_files = opts.index_files;
+
     tracing::trace!("getting metadata for file {}", file_path.display());
 
     match try_metadata(file_path) {
@@ -50,7 +54,7 @@ pub(super) fn file_metadata<'a>(
             // The optional pre-opened file for `file_path`. When `Some`, the
             // response pipeline reuses this handle instead of issuing an
             // extra `open(2)` syscall. We only populate it when the index
-            // file is resolved via `try_file_open` below.
+            // file is opened by `try_index_file` below.
             let mut opened_file = None;
             // Whether the resolved `file_path` points to an existing file.
             // For non-directory requests this is always true.
@@ -69,14 +73,9 @@ pub(super) fn file_metadata<'a>(
                     tracing::debug!("dir: appending {} to the directory path", index);
                     file_path.push(index);
 
-                    // Try to open the appended index file directly.
-                    // `try_file_open` performs a single `open(2)` + `fstat(2)`
-                    // instead of `stat(2)` followed by `open(2)` later in
-                    // `file_reply`, saving one path-resolving syscall on the
-                    // hot path.
-                    if let Ok((file, meta)) = try_file_open(file_path) {
+                    if let Some((file, meta)) = try_index_file(file_path, opts) {
                         metadata = meta;
-                        opened_file = Some(file);
+                        opened_file = file;
                         resolved_exists = true;
                         break;
                     }
@@ -177,4 +176,35 @@ pub(super) fn file_metadata<'a>(
             })
         }
     }
+}
+
+/// Whether the request asks to revalidate a copy the client holds, which
+/// mostly answers `304` without the file being opened.
+fn is_revalidation(headers: &HeaderMap<HeaderValue>) -> bool {
+    headers.contains_key(IF_NONE_MATCH) || headers.contains_key(IF_MODIFIED_SINCE)
+}
+
+/// Tries the index file candidate at `file_path`, returning the open file
+/// when one was opened and its metadata, or `None` when it can't be used.
+///
+/// The file is opened with a single `open(2)` + `fstat(2)` instead of
+/// `stat(2)` here followed by `open(2)` in `file_reply`. Only a revalidation
+/// that the candidate answers without content skips the open: any other
+/// request opens it, so that one that can't be opened gives way to the next
+/// candidate whether or not the request revalidates.
+fn try_index_file(file_path: &Path, opts: &HandleOpts<'_>) -> Option<(Option<File>, Metadata)> {
+    if is_revalidation(opts.headers) {
+        match try_metadata(file_path) {
+            Ok((meta, false))
+                if is_answered_without_content(opts.method, opts.headers, &meta, opts.etag) =>
+            {
+                return Some((None, meta));
+            }
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    try_file_open(file_path)
+        .ok()
+        .map(|(file, meta)| (Some(file), meta))
 }

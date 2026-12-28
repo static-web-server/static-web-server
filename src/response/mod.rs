@@ -6,9 +6,9 @@
 //! Module to transition files into HTTP responses.
 //!
 
-use headers::{ContentRange, HeaderMapExt, LastModified};
+use headers::{ContentRange, ETag, HeaderMap, HeaderMapExt, LastModified};
 use hyper::header::{ACCEPT_RANGES, CONTENT_TYPE, ETAG, HeaderName, HeaderValue};
-use hyper::{Response, StatusCode};
+use hyper::{Method, Response, StatusCode};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
@@ -78,25 +78,28 @@ use crate::mem_cache::{
     stream::MemCacheFileStream,
 };
 
-/// Response body mode for [`response_body`].
-pub(crate) enum FileBody {
-    /// Stream bytes from the opened file (and populate the memory cache when
-    /// eligible).
-    Stream(File),
-    /// Emit the same status and headers as `GET` with an empty response body.
-    HeadOnly,
+/// The file a [`response_body`] answers with.
+///
+/// `open` runs only when the response has content: a `304`, `412` or `416`
+/// is decided from the metadata and never opens the file.
+pub(crate) struct FileBody<F> {
+    /// Opens the file, or fails with the status to answer.
+    pub(crate) open: F,
+    /// Emit the same status and headers as `GET` with an empty response
+    /// body. The file is still opened so its errors match `GET`.
+    pub(crate) head_only: bool,
 }
 
 /// Builds an HTTP response from file metadata and a [`FileBody`].
 ///
-/// `FileBody::Stream` streams the file contents (and populates the in-memory
-/// cache when eligible); `FileBody::HeadOnly` emits the same headers with an
-/// empty body without seeking or reading the file.
+/// A `GET` streams the file contents (and populates the in-memory cache when
+/// eligible); a `HEAD` emits the same headers with an empty body without
+/// seeking or reading the file.
 ///
 /// `representation` describes the bytes served (the file at `path` itself
 /// or one of its pre-compressed variants) for the cache entry.
 pub(crate) fn response_body(
-    file_body: FileBody,
+    file_body: FileBody<impl FnOnce() -> Result<File, StatusCode>>,
     path: &Path,
     meta: &Metadata,
     conditionals: ConditionalHeaders,
@@ -105,22 +108,7 @@ pub(crate) fn response_body(
     #[cfg(feature = "mem-cache")] representation: Representation,
 ) -> Result<Response<Body>, StatusCode> {
     let mut len = meta.len();
-    // If the file's modified time is the UNIX epoch, then it's likely not valid and should
-    // not be included in the Last-Modified header to avoid cache revalidation issues.
-    let modified = meta
-        .modified()
-        .ok()
-        .filter(|&t| t != std::time::UNIX_EPOCH)
-        .map(LastModified::from);
-
-    // Build a weak ETag from `(mtime, size)` once per response. The same
-    // header value is used for the body response, the cache entry (when
-    // applicable) and the 304 / If-Range short-circuit paths.
-    let etag = if etag_enabled {
-        crate::etag::build_from_meta(meta)
-    } else {
-        None
-    };
+    let (modified, etag) = file_validators(meta, etag_enabled);
     let (etag_typed, etag_value) = match etag.as_ref() {
         Some((t, v)) => (Some(t), Some(v)),
         None => (None, None),
@@ -156,49 +144,50 @@ pub(crate) fn response_body(
     };
 
     let content_type = content_type_for(path);
-    let body = match file_body {
-        FileBody::Stream(mut file) => {
-            #[cfg(feature = "mem-cache")]
-            let mem_opts = (sub_len == len)
-                .then(|| {
-                    build_mem_cache_opts(
-                        len,
-                        path,
-                        &content_type,
-                        modified,
-                        etag_value,
-                        memory_cache,
-                        representation,
-                    )
-                })
-                .flatten();
+    let mut file = (file_body.open)()?;
+    let body = if file_body.head_only {
+        drop(file);
+        crate::body::empty()
+    } else {
+        #[cfg(feature = "mem-cache")]
+        let mem_opts = (sub_len == len)
+            .then(|| {
+                build_mem_cache_opts(
+                    len,
+                    path,
+                    &content_type,
+                    modified,
+                    etag_value,
+                    memory_cache,
+                    representation,
+                )
+            })
+            .flatten();
 
-            if start > 0
-                && let Err(err) = file.seek(SeekFrom::Start(start))
-            {
-                tracing::error!("seek file from start error: {:?}", err);
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
-            }
-            let stream = FileStream::new(file, optimal_buf_size(meta), sub_len);
-
-            #[cfg(feature = "mem-cache")]
-            let body = match mem_opts.zip(usize::try_from(len).ok()) {
-                Some((mem_opts, file_size)) => {
-                    tracing::debug!(
-                        "preparing `{}` to be inserted in-memory cache store",
-                        mem_opts.file_path.as_str(),
-                    );
-                    crate::body::stream(MemCacheFileStream::new(stream, mem_opts, file_size))
-                }
-                None => crate::body::stream(stream),
-            };
-
-            #[cfg(not(feature = "mem-cache"))]
-            let body = crate::body::stream(stream);
-
-            body
+        if start > 0
+            && let Err(err) = file.seek(SeekFrom::Start(start))
+        {
+            tracing::error!("seek file from start error: {:?}", err);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
-        FileBody::HeadOnly => crate::body::empty(),
+        let stream = FileStream::new(file, optimal_buf_size(meta), sub_len);
+
+        #[cfg(feature = "mem-cache")]
+        let body = match mem_opts.zip(usize::try_from(len).ok()) {
+            Some((mem_opts, file_size)) => {
+                tracing::debug!(
+                    "preparing `{}` to be inserted in-memory cache store",
+                    mem_opts.file_path.as_str(),
+                );
+                crate::body::stream(MemCacheFileStream::new(stream, mem_opts, file_size))
+            }
+            None => crate::body::stream(stream),
+        };
+
+        #[cfg(not(feature = "mem-cache"))]
+        let body = crate::body::stream(stream);
+
+        body
     };
 
     let mut resp = Response::new(body);
@@ -225,6 +214,45 @@ pub(crate) fn response_body(
     }
 
     Ok(resp)
+}
+
+/// Whether the conditional headers answer a request for the file with `meta`
+/// without content (`304` or `412`), so that the file is never opened.
+pub(crate) fn is_answered_without_content(
+    method: &Method,
+    headers: &HeaderMap<HeaderValue>,
+    meta: &Metadata,
+    etag_enabled: bool,
+) -> bool {
+    let (last_modified, etag) = file_validators(meta, etag_enabled);
+    let validators = Validators {
+        last_modified,
+        etag: etag.as_ref().map(|(etag, _)| etag),
+        etag_value: etag.as_ref().map(|(_, value)| value),
+    };
+    let conditionals = ConditionalHeaders::new(method, headers);
+    matches!(conditionals.check(validators), ConditionalBody::NoBody(_))
+}
+
+/// Returns the `Last-Modified` and the weak `ETag` (built from `(mtime, size)`
+/// when enabled) that a file is revalidated against.
+fn file_validators(
+    meta: &Metadata,
+    etag_enabled: bool,
+) -> (Option<LastModified>, Option<(ETag, HeaderValue)>) {
+    // If the file's modified time is the UNIX epoch, then it's likely not valid and should
+    // not be included in the Last-Modified header to avoid cache revalidation issues.
+    let modified = meta
+        .modified()
+        .ok()
+        .filter(|&t| t != std::time::UNIX_EPOCH)
+        .map(LastModified::from);
+    let etag = if etag_enabled {
+        crate::etag::build_from_meta(meta)
+    } else {
+        None
+    };
+    (modified, etag)
 }
 
 #[cfg(feature = "mem-cache")]
