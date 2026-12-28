@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v3.0.0-beta.7] - 2026-12-28
+
+This beta adds opt-in limits for on-the-fly compression, speeds up file streaming and conditional requests, and leaves entries matched by URL rules out of directory listings. It also includes security fixes. The related advisories will be published separately soon.
+
+### Added
+
+- **On-the-fly compression limits.** Added `--compression-max-size` to send larger responses uncompressed and `--compression-max-concurrent` to cap how many responses are compressed at once, with environment variable and TOML support. Both default to `0` (no limit). ([#864](https://github.com/static-web-server/static-web-server/pull/864) by [@joseluisq](https://github.com/joseluisq))
+
+### Changed
+
+- **Breaking:** **Directory listings skip entries matched by URL rules.** An entry whose URL matches a `[[advanced.redirects]]` or `[[advanced.rewrites]]` source for the request host is left out of the HTML and JSON listing and its counts. Listings without such rules don't change. ([#882](https://github.com/static-web-server/static-web-server/pull/882) by [@joseluisq](https://github.com/joseluisq))
+- **Smaller Brotli and Zstd encoders.** On-the-fly Brotli and Zstd size their window from the response `Content-Length`, which cuts peak memory per response, up to 833 MiB down to 2 MiB with Zstd at `best` for a 64 KiB file. Zstd windows stay within 8 MiB, so clients that enforce RFC 9659 can decode `best` responses. ([#864](https://github.com/static-web-server/static-web-server/pull/864) by [@joseluisq](https://github.com/joseluisq))
+- **Faster file streaming.** Files stream in 64 KiB chunks (128 KiB on ZFS and NFS) without extra copies, up to 2.6× faster for 1 MiB files. A stalled HTTP/1 client holds at most 192 KiB of queued response data. ([#865](https://github.com/static-web-server/static-web-server/pull/865), [#867](https://github.com/static-web-server/static-web-server/pull/867) by [@joseluisq](https://github.com/joseluisq))
+- **Slow storage off the worker threads.** After a file read takes longer than 500 µs, the next chunks are read on the blocking thread pool, so other connections keep being served. `--max-blocking-threads` limits these reads. ([#869](https://github.com/static-web-server/static-web-server/pull/869) by [@joseluisq](https://github.com/joseluisq))
+- **Conditional requests without opening the file.** `304`, `412` and `416` responses are answered from metadata, about 6× faster for a `304`. A file that exists but can't be opened now gets these statuses instead of `403` when no content is needed. ([#879](https://github.com/static-web-server/static-web-server/pull/879) by [@joseluisq](https://github.com/joseluisq))
+- **Replace unmaintained `chrono` crate by `time`.** The directory listing formats dates with the `time` crate, already used by the access log, and `chrono` is removed. ([#870](https://github.com/static-web-server/static-web-server/pull/870) by [@harshbhx](https://github.com/harshbhx))
+- **Stricter lints.** Production code now denies `unwrap`, `expect`, panics, lossy casts and indexing that can panic. ([#873](https://github.com/static-web-server/static-web-server/pull/873), [#874](https://github.com/static-web-server/static-web-server/pull/874), [#875](https://github.com/static-web-server/static-web-server/pull/875), [#876](https://github.com/static-web-server/static-web-server/pull/876) by [@joseluisq](https://github.com/joseluisq))
+- **Dependency and image updates.** Updated dependencies, Debian images to `13.8-slim` and the AI agent instructions. ([#877](https://github.com/static-web-server/static-web-server/pull/877), [#880](https://github.com/static-web-server/static-web-server/pull/880), [#881](https://github.com/static-web-server/static-web-server/pull/881) by [@joseluisq](https://github.com/joseluisq))
+
+### Fixed
+
+- **Abort when the OS refuses a thread.** At a thread limit such as cgroup `pids.max`, a blocking task now waits for a free pool thread instead of aborting the server. SWS keeps one extra pool thread and rejects `--max-blocking-threads 0`. ([#872](https://github.com/static-web-server/static-web-server/pull/872) by [@joseluisq](https://github.com/joseluisq))
+- **Slow file reads on 32-bit musl.** Those builds read 16 KiB chunks, avoiding a slowdown from musl's allocator with larger chunks. ([#868](https://github.com/static-web-server/static-web-server/pull/868) by [@joseluisq](https://github.com/joseluisq))
+
+For more details see the [v3.0.0-beta.7 milestone][v300beta7-milestone] and the full changelog [v3.0.0-beta.6...v3.0.0-beta.7][v300beta7-diff].
+
 ## [v3.0.0-beta.6] - 2026-12-16
 
 This beta adds image format negotiation, CIDR networks in trusted proxies, custom headers for the fallback page and OpenTelemetry field names in request log lines, alongside HTTP/2 `HEAD` and ALPN fixes.
@@ -40,10 +66,10 @@ This beta adds W3C trace context to JSON log lines and shares one rule matcher b
 
 Published advisories, ordered by severity:
 
-- **Redirect and rewrite rules bypassed with an equivalent request path (Moderate).** Another spelling of a path, such as `//a/b`, `/a/./b` or `/a%2Fb`, skipped the rules for `/a/b` and got the file. [GHSA-g9v4-w3mr-5x24](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-g9v4-w3mr-5x24)
-- **Custom header rules skipped with an equivalent request path (Moderate).** Another spelling of a path, or another URL serving the same file, got the file without the headers of its `[[advanced.headers]]` rules. [GHSA-fxx3-grv2-2jq9](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fxx3-grv2-2jq9)
-- **Open redirect through redirect placeholders (Moderate).** A placeholder at the start of a redirect destination path, or before it, let the request choose the host of the `Location` header. [GHSA-4w6w-w4fp-c4rj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-4w6w-w4fp-c4rj)
-- **URL rules skipped for long request paths (Moderate).** Request paths longer than 8 KiB skipped every redirect and rewrite rule and were served as plain file requests. [GHSA-7pc4-pqgp-p457](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-7pc4-pqgp-p457)
+- **Redirect and rewrite rules bypassed with an equivalent request path (Moderate).** Another spelling of a path, such as `//a/b`, `/a/./b` or `/a%2Fb`, skipped the rules for `/a/b` and got the file. [GHSA-g9v4-w3mr-5x24](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-g9v4-w3mr-5x24) (reported by [@joseluisq](https://github.com/joseluisq))
+- **Custom header rules skipped with an equivalent request path (Moderate).** Another spelling of a path, or another URL serving the same file, got the file without the headers of its `[[advanced.headers]]` rules. [GHSA-fxx3-grv2-2jq9](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fxx3-grv2-2jq9) (reported by [@joseluisq](https://github.com/joseluisq))
+- **Open redirect through redirect placeholders (Moderate).** A placeholder at the start of a redirect destination path, or before it, let the request choose the host of the `Location` header. [GHSA-4w6w-w4fp-c4rj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-4w6w-w4fp-c4rj) (reported by [@joseluisq](https://github.com/joseluisq))
+- **URL rules skipped for long request paths (Moderate).** Request paths longer than 8 KiB skipped every redirect and rewrite rule and were served as plain file requests. [GHSA-7pc4-pqgp-p457](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-7pc4-pqgp-p457) (reported by [@joseluisq](https://github.com/joseluisq))
 
 ### Added
 
@@ -80,7 +106,7 @@ This beta adds an option to keep the default `::` host IPv6-only, alongside CORS
 
 Published advisory:
 
-- **Client-chosen address logged behind a trusted proxy (Low).** With `--log-forwarded-for` or `--log-x-real-ip`, a proxy that appends to these headers instead of overwriting them let the client choose the logged address. [GHSA-p6wf-jr4q-rhjj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-p6wf-jr4q-rhjj)
+- **Client-chosen address logged behind a trusted proxy (Low).** With `--log-forwarded-for` or `--log-x-real-ip`, a proxy that appends to these headers instead of overwriting them let the client choose the logged address. [GHSA-p6wf-jr4q-rhjj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-p6wf-jr4q-rhjj) (reported by [@joseluisq](https://github.com/joseluisq))
 
 ### Added
 
@@ -107,10 +133,14 @@ This beta adds Kubernetes-style health probes, configurable access logs, custom 
 
 Published advisories, ordered by severity:
 
-- **Protected files disclosed to `OPTIONS` with the memory cache (High).** With `[advanced.memory-cache]`, unauthenticated `OPTIONS` requests could return protected files. [GHSA-f46q-99h3-m7gp](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-f46q-99h3-m7gp)
-- **Unbounded metrics label cardinality (High).** With `--metrics`, the `Host` header and request method could create unlimited label values and exhaust memory. [GHSA-g423-pf8c-j4fw](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-g423-pf8c-j4fw)
-- **Protected paths revealed to `OPTIONS` (Moderate).** With `--basic-auth`, unauthenticated `OPTIONS` requests revealed whether a path exists. [GHSA-fm32-72mc-qrfg](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fm32-72mc-qrfg)
+- **Protected files disclosed to `OPTIONS` with the memory cache (High).** With `[advanced.memory-cache]`, unauthenticated `OPTIONS` requests could return protected files. [GHSA-f46q-99h3-m7gp](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-f46q-99h3-m7gp) (reported by [@joseluisq](https://github.com/joseluisq))
+- **Unbounded metrics label cardinality (High).** With `--metrics`, the `Host` header and request method could create unlimited label values and exhaust memory. [GHSA-g423-pf8c-j4fw](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-g423-pf8c-j4fw) (reported by [@joseluisq](https://github.com/joseluisq))
+- **Protected paths revealed to `OPTIONS` (Moderate).** With `--basic-auth`, unauthenticated `OPTIONS` requests revealed whether a path exists. [GHSA-fm32-72mc-qrfg](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fm32-72mc-qrfg) (reported by [@joseluisq](https://github.com/joseluisq))
 - **Hidden files served through 8.3 short names (Moderate).** On NTFS and FAT volumes, hidden files could be served through 8.3 short-name aliases such as `GIT~1`. [GHSA-6j8m-4pp3-m5v9](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-6j8m-4pp3-m5v9) (reported by [@Hama1cco](https://github.com/Hama1cco))
+- **No limit on HTTP/1 request header size (Low).** Only Hyper's read buffer bounded request headers, so each connection could make the server buffer about 400 KB. [GHSA-6hf7-c27r-5x8p](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-6hf7-c27r-5x8p) (reported by [@joseluisq](https://github.com/joseluisq))
+- **HSTS with `preload` sent over plain HTTP (Low).** With the default `--security-headers`, `Strict-Transport-Security` with `includeSubDomains; preload` was also sent on plain HTTP responses. [GHSA-m369-45p8-pg8r](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-m369-45p8-pg8r) (reported by [@joseluisq](https://github.com/joseluisq))
+- **Forwarded client address trusted from any client (Low).** With `--log-forwarded-for` or `--log-x-real-ip` and no `--trusted-proxies`, any client could choose the logged address. [GHSA-fhwj-gwjw-43fj](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-fhwj-gwjw-43fj) (reported by [@joseluisq](https://github.com/joseluisq))
+- **`Content-Encoding` on bodiless responses (Low).** Dynamic compression added `Content-Encoding` to `304`, `412`, `416` and `308` responses, which could mislabel shared-cache entries. [GHSA-4q2p-cw9r-mwxm](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-4q2p-cw9r-mwxm) (reported by [@joseluisq](https://github.com/joseluisq))
 
 ### Added
 
@@ -150,7 +180,16 @@ For more details see the [v3.0.0-beta.3 milestone][v300beta3-milestone] and the 
 
 ## [v3.0.0-beta.2] - 2026-10-18
 
-This beta adds browser launch, status-based custom headers and automatic directory listing formats, alongside compression fixes and container image updates. It also includes security fixes. The related advisories will be published separately soon.
+This beta adds browser launch, status-based custom headers and automatic directory listing formats, alongside compression fixes and container image updates. It also includes security fixes.
+
+### Security
+
+Published advisories, ordered by severity:
+
+- **Idle and stalled connections never closed (High).** Any client could hold connections open without sending or reading data, until the server ran out of file descriptors. [GHSA-2fch-9x9r-mxmv](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-2fch-9x9r-mxmv) (reported by [@spantaleev](https://github.com/spantaleev))
+- **Pre-compressed file symlinks followed outside the root (Moderate).** A symlink at a pre-compressed variant, an index file or a directory's `.html` sibling could expose files outside the root, or bypass `--follow-symlinks=false`. [GHSA-966j-8jgr-656v](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-966j-8jgr-656v) (reported by [@joseluisq](https://github.com/joseluisq))
+- **Directory archive followed symlinks outside the root (Moderate).** With `--directory-listing-download` and `--follow-symlinks`, a symlinked directory put files from outside the root into the archive. [GHSA-3p6p-6r38-h33v](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-3p6p-6r38-h33v) (reported by [@T3pp31](https://github.com/T3pp31))
+- **Memory cache served pre-compressed bytes without `Content-Encoding` (Moderate).** With `--compression-static` and `[advanced.memory-cache]`, one request could make the cache serve compressed bytes to every later client as if they were plain. [GHSA-67fg-g42f-773c](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-67fg-g42f-773c) (reported by [@frenzzy](https://github.com/frenzzy))
 
 ### Added
 
@@ -196,6 +235,10 @@ Your feedback and contributions are appreciated.
 
 Visit our updated website at [static-web-server.net](https://static-web-server.net) for more information, documentation, and examples. Also the [v2 to v3 migration guide](https://static-web-server.net/v3/migration-guide.html).
 
+### Security
+
+- **Markdown content negotiation security hardening.** Added security policies for the markdown content negotiation module in a similar way to the static files module. ([#719](https://github.com/static-web-server/static-web-server/pull/719)) [GHSA-4wf2-76p9-xrmx](https://github.com/static-web-server/static-web-server/security/advisories/GHSA-4wf2-76p9-xrmx) (reported by [@T3pp31](https://github.com/T3pp31))
+
 ### Added
 
 - **Weak ETag support via `--etag` option.** Enables browser and CDN revalidation with `If-None-Match` / `If-Match` / `If-Range` support per RFC 7232. Returns `304 Not Modified` for unchanged resources. Integrates with cache-control headers and the in-memory cache. ([#679](https://github.com/static-web-server/static-web-server/pull/679))
@@ -234,16 +277,13 @@ Visit our updated website at [static-web-server.net](https://static-web-server.n
 - **Byte-range suffix detection and normalization** improved with additional edge-case handling. ([#669](https://github.com/static-web-server/static-web-server/pull/669))
 - **Windows Ctrl+C deadlock** fixed : Resolved a deadlock chain in the graceful-shutdown signal handling on Windows (v3 only). ([#650](https://github.com/static-web-server/static-web-server/pull/650))
 - **URL redirects now preserve the client's query string.** Redirect rules append the original query string to the destination URL in an Apache `QSA` (Query String Append) fashion. Query strings on the client request are no longer silently discarded during redirect processing. ([#709](https://github.com/static-web-server/static-web-server/pull/709))
-- **Metrics endpoint authentication reorder.** The metrics endpoint check now runs before CORS pre-processing in the request pipeline, ensuring that basic authentication is properly enforced on the `/metrics` endpoint when both features are enabled. ([#718](https://github.com/static-web-server/static-web-server/pull/718))
+- **Metrics endpoint authentication reorder.** The metrics endpoint check now runs before CORS pre-processing in the request pipeline, ensuring that basic authentication is properly enforced on the `/metrics` endpoint when both features are enabled. ([#718](https://github.com/static-web-server/static-web-server/pull/718)) (reported by [@T3pp31](https://github.com/T3pp31))
 - **Pre-compressed variant body truncation.** When compression-static served a pre-compressed variant, the response body was incorrectly sized using the *original* file's metadata. ([#722](https://github.com/static-web-server/static-web-server/pull/722))
 - **Removed several potential production panics**, improved error propagation, and increased robustness across multiple modules. ([#668](https://github.com/static-web-server/static-web-server/pull/668))
 - **Fixed documentation directory related tests** following the relocation of documentation governance files (`CODE_OF_CONDUCT.md`, `CODE_STYLE.md`, `COMMITS.md`, `PULL_REQUESTS.md`) from the repository root into the `docs/` directory. ([#707](https://github.com/static-web-server/static-web-server/pull/707))
 
-### Security
-
-- **Markdown content negotiation security hardening.** Added security policies for the markdown content negotiation module in a similar way to the static files module. ([#719](https://github.com/static-web-server/static-web-server/pull/719))
-
-[unreleased]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.6...HEAD
+[unreleased]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.7...HEAD
+[v3.0.0-beta.7]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.6...v3.0.0-beta.7
 [v3.0.0-beta.6]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.5...v3.0.0-beta.6
 [v3.0.0-beta.5]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [v3.0.0-beta.4]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.3...v3.0.0-beta.4
@@ -260,3 +300,5 @@ Visit our updated website at [static-web-server.net](https://static-web-server.n
 [v300beta5-milestone]: https://github.com/static-web-server/static-web-server/milestone/47?closed=1
 [v300beta6-diff]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.5...v3.0.0-beta.6
 [v300beta6-milestone]: https://github.com/static-web-server/static-web-server/milestone/48?closed=1
+[v300beta7-diff]: https://github.com/static-web-server/static-web-server/compare/v3.0.0-beta.6...v3.0.0-beta.7
+[v300beta7-milestone]: https://github.com/static-web-server/static-web-server/milestone/50?closed=1
